@@ -1,0 +1,149 @@
+use_default_settings:
+  engines:
+    keep_only:
+      # General search — primary engines
+      - google
+      - brave
+      - bing
+      - duckduckgo
+      - qwant
+      - startpage
+      - mojeek
+      # News
+      - duckduckgo news
+      - bing news
+      - google news
+      # Academic (API-based, reliable)
+      - arxiv
+      - crossref
+      - semantic scholar
+      # IT / Code
+      - stackoverflow
+      - github
+      # Reference
+      - wikipedia
+      - wikidata
+
+general:
+  instance_name: "lethe-search"
+  enable_metrics: false
+
+search:
+  safe_search: 0
+  autocomplete: "duckduckgo"
+  default_lang: "en"
+  ban_time_on_fail: 2
+  max_ban_time_on_fail: 10
+  suspended_times:
+    SearxEngineAccessDenied: 5
+    SearxEngineCaptcha: 10
+    SearxEngineTooManyRequests: 5
+    cf_SearxEngineCaptcha: 10
+    cf_SearxEngineAccessDenied: 10
+    recaptcha_SearxEngineCaptcha: 10
+  formats:
+    - html
+    - json
+
+server:
+  secret_key: "lethe-dev-searxng-secret"
+  bind_address: "0.0.0.0"
+  port: 8080
+  limiter: false
+
+ui:
+  static_use_hash: true
+
+engines:
+  - name: google
+    disabled: false
+    timeout: 20
+    weight: 1.2
+    retry_on_http_error: true
+
+  - name: brave
+    disabled: false
+    timeout: 20
+    weight: 1.0
+    retry_on_http_error: true
+
+  - name: bing
+    disabled: false
+    timeout: 20
+    weight: 1.0
+    retry_on_http_error: true
+
+  - name: duckduckgo
+    disabled: false
+    timeout: 20
+    weight: 1.0
+    retry_on_http_error: true
+
+  - name: startpage
+    disabled: false
+    timeout: 20
+    weight: 0.8
+    retry_on_http_error: true
+
+  - name: mojeek
+    disabled: false
+    timeout: 20
+    weight: 0.5
+    retry_on_http_error: true
+
+  - name: qwant
+    disabled: false
+    timeout: 20
+    weight: 0.5
+    retry_on_http_error: true
+
+  - name: duckduckgo news
+    disabled: false
+    timeout: 25
+    retry_on_http_error: true
+
+  - name: bing news
+    disabled: false
+    timeout: 25
+    retry_on_http_error: true
+
+  - name: google news
+    disabled: false
+    timeout: 25
+    retry_on_http_error: true
+
+  - name: arxiv
+    timeout: 25
+    retry_on_http_error: true
+
+  - name: crossref
+    timeout: 25
+    retry_on_http_error: true
+
+  - name: semantic scholar
+    timeout: 25
+    retry_on_http_error: true
+
+  - name: stackoverflow
+    timeout: 25
+    retry_on_http_error: true
+
+  - name: github
+    timeout: 25
+    retry_on_http_error: true
+
+  - name: wikipedia
+    timeout: 25
+    retry_on_http_error: true
+
+  - name: wikidata
+    timeout: 25
+    retry_on_http_error: true
+
+outgoing:
+  request_timeout: 30
+  max_request_timeout: 60
+  max_ban_time_on_fail: 5
+  pool_maxsize: 20
+  pool_connections: 20
+  retry_on_http_error: true
