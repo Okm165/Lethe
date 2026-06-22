@@ -1,0 +1,45 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [master, main]
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: astral-sh/setup-uv@v4
+
+      - run: uv sync --all-extras --group dev
+
+      - name: Check lock
+        run: uv lock --check
+
+      - name: Check formatting
+        run: uv run ruff format --check src/ tests/
+
+      - name: Lint
+        run: uv run ruff check src/ tests/
+
+      - name: Type-check
+        run: uv run pyright src/lethe/
+
+      - name: Boundary check
+        run: make boundary-check
+
+      - name: Unit tests
+        run: uv run pytest tests/ -x --tb=short -m "not integration and not llm"
+
+      - name: Build docs (strict)
+        run: uv run zensical build --strict
