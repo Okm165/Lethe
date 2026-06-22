@@ -1,0 +1,110 @@
+"""Batch embedding operations: set-level computations on S^(D-1).
+
+Novelty, strength mapping, and gap projection. All aggregations
+use C∞ operators (softmax attention, smooth-max) rather than
+discrete selection.
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+from typing import TYPE_CHECKING
+
+import numpy as np
+
+from lethe.embed.smooth import clamp01, clamp01_vec
+from lethe.embed.spectral import EMPTY_SVD
+from lethe.embed.static_ops import unit_vector
+
+log = logging.getLogger(__name__)
+
+if TYPE_CHECKING:
+    from lethe.embed.spectral import SharedSVD
+
+
+def novelty(
+    new_emb: np.ndarray,
+    existing_embs: np.ndarray,
+) -> float:
+    """1 − softmax-weighted similarity, clamped [0, 1].
+
+    Soft attention (τ=10) over cosines concentrates >95% of weight on
+    the 2-3 nearest neighbors — C∞ approximation of top-k.
+
+    Mean-centering fades in via α = 1 − exp(−n/8): small corpus → raw
+    cosine, large corpus → mean-centered. The shift x − α·μ is applied
+    uniformly to both new and existing embeddings, making near-centroid
+    items more distinguishable (analogous to IDF weighting).
+    """
+    if existing_embs.shape[0] == 0 or new_emb.shape[0] == 0:
+        return 1.0
+    if float(np.linalg.norm(new_emb)) < 1e-8:
+        return 1.0
+    if existing_embs.ndim == 2 and new_emb.shape[0] != existing_embs.shape[1]:
+        log.error(
+            "NOVELTY_DIM_MISMATCH: new_emb(%s) vs existing(%s)",
+            new_emb.shape,
+            existing_embs.shape,
+        )
+        raise ValueError(
+            f"Dimension mismatch: new_emb {new_emb.shape} vs existing {existing_embs.shape}"
+        )
+
+    n = existing_embs.shape[0]
+    shift = (1.0 - math.exp(-n / 8.0)) * np.mean(existing_embs, axis=0)
+    shifted_existing = existing_embs - shift
+    shifted_new = new_emb - shift
+
+    cn_norm = float(np.linalg.norm(shifted_new))
+    norm_gate = clamp01(cn_norm / 1e-4)
+    safe_cn_norm = max(cn_norm, 1e-12)
+    norms = np.linalg.norm(shifted_existing, axis=1) + 1e-8
+    sims = np.clip(
+        (shifted_existing / norms[:, np.newaxis]) @ (shifted_new / safe_cn_norm), -1.0, 1.0
+    )
+    tau = 10.0
+    scaled = tau * sims
+    scaled -= scaled.max()
+    weights = np.exp(scaled)
+    weights /= weights.sum()
+    return clamp01((1.0 - float(np.dot(weights, sims))) * norm_gate)
+
+
+def batch_strengths(
+    gas: np.ndarray,
+    floor: float = 0.30,
+    ceil: float = 0.95,
+) -> np.ndarray:
+    """Linear map from goal-alignment to evidence strength.
+
+    strength = floor + clamp01(ga) × (ceil − floor)
+
+    GA ∈ [0, 1] → strength ∈ [floor, ceil]. C∞, monotone,
+    respects the original signal magnitudes. Items with similar
+    GA receive similar strength — the knapsack's MIG and coverage
+    properly differentiate them based on novelty, not artificial
+    rank spreading.
+    """
+    if len(gas) == 0:
+        return gas
+    bounded = clamp01_vec(gas.astype(np.float32))
+    return (floor + bounded * (ceil - floor)).astype(np.float32)
+
+
+def goal_projected_gap(
+    goal_emb: np.ndarray,
+    shared_svd: SharedSVD = EMPTY_SVD,
+) -> tuple[np.ndarray, float]:
+    """Continuous spectral gap: direction of least-covered goal dimensions.
+
+    gap = goal − reconstruct(goal). Points toward unexplored subspace.
+    Degenerate SVD → reconstruct returns zeros → gap = goal itself.
+    Returns (unit_gap_direction, unexplored_fraction ∈ [0, 1]).
+    """
+    weighted_proj = shared_svd.reconstruct(goal_emb)
+    gap = goal_emb - weighted_proj
+    gap_norm = float(np.linalg.norm(gap))
+    goal_norm = float(np.linalg.norm(goal_emb))
+    unexplored = gap_norm / (goal_norm + 1e-8)
+    return unit_vector(gap.astype(np.float32)), clamp01(unexplored)
