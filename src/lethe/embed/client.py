@@ -1,0 +1,209 @@
+"""HTTP client for the llama.cpp embedding server.
+
+Async interface to the dedicated embedding server (Qwen3-Embedding-4B
+on GPU). Handles batching, L2 normalization, and auto-chunking for
+texts exceeding server ctx-size.
+
+Qwen3-native format: raw text for documents, ``Instruct/Query`` prefix
+for queries. Long texts are chunked via ``chunk_page`` and composed via
+position-weighted mean (``compose_page_embedding``).
+
+Resilience: on 500 (KV cache pressure from --parallel), the batch is
+split into individual requests. On HTTP errors, the batch is retried
+as singles after a 1s delay. 400 errors (oversized input) trigger the
+same split-to-singles path.
+
+Wrapped by ``drivers/embed.py`` (coalescing + semaphore). Used by
+``loop/iterate.py`` and ``search/engine.py`` for all embedding I/O.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from typing import Protocol
+
+import httpx
+import numpy as np
+
+from lethe.chunk import chunk_page, compose_page_embedding
+from lethe.config.config import EmbedServerConfig  # noqa: TCH001
+
+_MAX_SINGLE_CHARS: int = 500
+"""Max chars for a single embed request that bypasses chunking.
+Aligned with chunk_page max_chars=500 for consistent granularity.
+Worst-case tokenization ~1.5 chars/token → 333 tokens, safely under 1024."""
+
+log = logging.getLogger(__name__)
+
+
+class EmbedClient(Protocol):
+    """Embedding client protocol."""
+
+    async def embed_single(self, text: str) -> np.ndarray:
+        """Embed a single text string. Returns L2-normalized vector."""
+        ...
+
+    async def embed_batch(self, texts: list[str]) -> np.ndarray:
+        """Embed multiple texts. Returns (N, D) L2-normalized matrix."""
+        ...
+
+    async def embed_doc(self, text: str) -> np.ndarray:
+        """Embed document text. Qwen3: raw text, no prefix."""
+        ...
+
+    async def embed_query(self, text: str, instruction: str = "") -> np.ndarray:
+        """Embed query text. Qwen3: Instruct/Query format."""
+        ...
+
+    async def close(self) -> None:
+        """Release resources."""
+        ...
+
+
+class HttpEmbedClient:
+    """Production adapter: HTTP to llama.cpp embedding server."""
+
+    def __init__(self, config: EmbedServerConfig) -> None:
+        self._config = config
+        self._client = httpx.AsyncClient(
+            base_url=config.base_url,
+            timeout=config.timeout_s,
+        )
+
+    async def embed_single(self, text: str) -> np.ndarray:
+        """Embed one text by delegating to ``embed_batch``."""
+        batch = await self.embed_batch([text])
+        result: np.ndarray = batch[0]
+        return result
+
+    async def embed_batch(self, texts: list[str]) -> np.ndarray:
+        """Embed texts in server-sized batches, returning (N, D) L2-normalized matrix.
+
+        Oversized texts (>``_MAX_SINGLE_CHARS``) are split to single-request
+        mode to avoid server 413s. Server 500s on a batch trigger automatic
+        split-to-singles fallback for that chunk.
+        """
+        if not texts:
+            return np.empty((0, self._config.model_dimensions), dtype=np.float32)
+
+        all_embeddings: list[np.ndarray] = []
+        bs = self._config.batch_size
+        for i in range(0, len(texts), bs):
+            chunk = texts[i : i + bs]
+            has_long = any(len(t) > _MAX_SINGLE_CHARS for t in chunk)
+            if has_long:
+                await self._split_to_singles(chunk, all_embeddings, delay=0.0)
+                continue
+            try:
+                response = await self._client.post(
+                    "/v1/embeddings",
+                    json={"input": chunk, "model": "default"},
+                )
+                if response.status_code >= 500:
+                    log.debug(
+                        "EMBED_500: KV cache pressure (n=%d), splitting batch",
+                        len(chunk),
+                    )
+                    await self._split_to_singles(chunk, all_embeddings, delay=0.5)
+                    continue
+                if response.status_code == 400:
+                    log.warning(
+                        "EMBED_400: server rejected batch (n=%d), splitting",
+                        len(chunk),
+                    )
+                    await self._split_to_singles(chunk, all_embeddings, delay=0.0)
+                    continue
+                response.raise_for_status()
+            except (httpx.HTTPError, httpx.RemoteProtocolError) as exc:
+                log.warning("EMBED_BATCH_RETRY: %s (n=%d), splitting to singles", exc, len(chunk))
+                await self._split_to_singles(chunk, all_embeddings, delay=1.0)
+                continue
+            try:
+                data = response.json()["data"]
+                for item in sorted(data, key=lambda x: x["index"]):
+                    vec = np.array(item["embedding"], dtype=np.float32)
+                    all_embeddings.append(vec)
+            except (KeyError, ValueError, TypeError) as exc:
+                log.warning(
+                    "EMBED_PARSE_FAIL: n=%d status=%d err=%s — splitting to singles",
+                    len(chunk),
+                    response.status_code,
+                    exc,
+                )
+                await self._split_to_singles(chunk, all_embeddings, delay=0.5)
+                continue
+
+        result = _normalize(np.stack(all_embeddings))
+        if result.shape[0] != len(texts):
+            raise ValueError(
+                f"Embed batch shape mismatch: expected {len(texts)} rows, got {result.shape[0]}"
+            )
+        return result
+
+    async def _split_to_singles(
+        self,
+        texts: list[str],
+        out: list[np.ndarray],
+        *,
+        delay: float,
+    ) -> None:
+        """Fallback: embed each text individually after a batch failure."""
+        if delay > 0:
+            await asyncio.sleep(delay)
+        for text in texts:
+            vec = await self._embed_with_chunking(text)
+            out.append(vec)
+
+    async def _embed_with_chunking(self, text: str) -> np.ndarray:
+        """Embed a single text, chunking if it exceeds server capacity.
+
+        Returns L2-normalized vector regardless of path (short or chunked).
+        """
+        if len(text) <= _MAX_SINGLE_CHARS:
+            resp = await self._client.post(
+                "/v1/embeddings",
+                json={"input": [text], "model": "default"},
+            )
+            resp.raise_for_status()
+            vec = np.array(resp.json()["data"][0]["embedding"], dtype=np.float32)
+            result: np.ndarray = _normalize(vec.reshape(1, -1))[0]
+            return result
+        chunks = chunk_page(text, max_chars=_MAX_SINGLE_CHARS)
+        if not chunks:
+            chunks = [text[:_MAX_SINGLE_CHARS]]
+        chunk_embs = await self.embed_batch(chunks)
+        composed = compose_page_embedding(chunk_embs)
+        result_c: np.ndarray = _normalize(composed.reshape(1, -1))[0]
+        return result_c
+
+    async def embed_doc(self, text: str) -> np.ndarray:
+        """Embed document text. Auto-chunks if text exceeds server capacity."""
+        return await self._embed_with_chunking(text)
+
+    async def embed_query(self, text: str, instruction: str = "") -> np.ndarray:
+        """Embed query text. Qwen3: Instruct/Query format with task-specific instruction.
+
+        Long queries are chunked and composed via position-weighted mean
+        rather than truncated, preserving full semantic content.
+        """
+        instruct = (
+            instruction
+            or "Given a web search query, retrieve relevant passages that answer the query"
+        )
+        prompt = f"Instruct: {instruct}\nQuery: {text}"
+        if len(prompt) <= _MAX_SINGLE_CHARS:
+            return await self.embed_single(prompt)
+        return await self._embed_with_chunking(prompt)
+
+    async def close(self) -> None:
+        await self._client.aclose()
+
+
+def _normalize(matrix: np.ndarray) -> np.ndarray:
+    """L2-normalize rows to S^(D-1).  Sub-eps rows become zero (not noise)."""
+    matrix = np.where(np.isfinite(matrix), matrix, 0.0)
+    norms = np.linalg.norm(matrix, axis=1, keepdims=True)
+    out = np.zeros_like(matrix)
+    np.divide(matrix, norms, out=out, where=norms > 1e-8)
+    return out
