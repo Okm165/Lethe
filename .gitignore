@@ -1,0 +1,22 @@
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+.venv/
+*.gguf
+config/models/*.gguf
+.env
+.mypy_cache/
+.pyright/
+.ruff_cache/
+.pytest_cache/
+*.log
+
+
+# Docs build
+site/
+.cache/
+.cursor/
+.models
