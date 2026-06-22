@@ -1,0 +1,16 @@
+SocksPort 0.0.0.0:9050 IsolateSOCKSAuth KeepAliveIsolateSOCKSAuth
+ControlPort 9051
+CookieAuthentication 1
+
+ConfluxClientUX latency
+
+LearnCircuitBuildTimeout 1
+CircuitBuildTimeout 45
+CircuitStreamTimeout 20
+MaxClientCircuitsPending 256
+MaxCircuitDirtiness 300
+FetchDirInfoEarly 1
+FetchDirInfoExtraEarly 1
+CloseHSClientCircuitsImmediatelyOnTimeout 1
+
+DataDirectory /var/lib/tor
