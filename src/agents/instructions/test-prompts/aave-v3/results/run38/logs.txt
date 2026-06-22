@@ -1,0 +1,1253 @@
+lethe-1  |    Building lethe @ file:///app
+lethe-1  |       Built lethe @ file:///app
+lethe-1  | Uninstalled 1 package in 0.66ms
+lethe-1  | Installed 1 package in 1ms
+lethe-1  | INFO:     Started server process [31]
+lethe-1  | INFO:     Waiting for application startup.
+lethe-1  | INFO:     Application startup complete.
+lethe-1  | INFO:     Uvicorn running on http://0.0.0.0:8000 (Press CTRL+C to quit)
+lethe-1  | lethe.main | INFO | SESSION_START: goal='Run discovery for protocol domain: aave.com' (len=43) budget=[iters=200 wall=14400s] n_ctx=32768
+lethe-1  | lethe.main | DEBUG | BOOTSTRAP: doc_emb_norm=1.0000 query_emb_norm=1.0000 cos(doc,query)=0.9569 goal_len=1225
+lethe-1  | lethe.main | INFO | Created root task t-72b6: Run discovery for protocol domain: aave.com
+lethe-1  | lethe.search.provider | INFO | SEARXNG_READY: engines responding after 0.8s, 28 results
+lethe-1  | lethe.loop.budget_mgr | DEBUG | BUDGET_CHECK: iter=0 progress=0.000 pressure=0.000 conv=0.000 zy=0
+lethe-1  | lethe.loop.iterate | DEBUG | RANK_RESULT: winner=t-72b6(0.9569) runner_up=none(0.0000) n=1
+lethe-1  | lethe.graph.indexes | DEBUG | SIMILAR_SKIP: groups=0 (need >=2 parents)
+lethe-1  | lethe.graph.indexes | DEBUG | SIMILAR_SYNC: desired=0 upsert=0(new=0) prune=0 delta=0 threshold=0.920
+lethe-1  | lethe.context.expand | DEBUG | PPR_SINGLE: only 1 node, returning directly
+lethe-1  | lethe.context.score | DEBUG | SCORING: n=1 ga_w=0.500(eff=0.500) pr_w=0.500 entropy=-0.000 p=0.000 top=0.999 mean=0.999
+lethe-1  | lethe.context.knapsack | DEBUG | KNAPSACK_RESERVE: 1 priority nodes (20 tokens)
+lethe-1  | lethe.context.knapsack | DEBUG | KNAPSACK_GREEDY: selected=1 tokens=20/17222 objective=0.000 beta=0.300 verbosities={'verbatim': 1, 'gist': 0}
+lethe-1  | lethe.context | DEBUG | CTX_COMPOSE: candidates=1 scored=1 packed=1 budget=17222
+lethe-1  | lethe.din.parse_json | DEBUG | JSON_PARSE: ops=12 ref_errors=0 types=['CreateOp', 'CreateOp', 'CreateOp', 'CreateOp', 'CreateOp', 'CreateOp', 'CallOp', 'CallOp', 'CallOp', 'CallOp', 'CallOp', 'CallOp']
+lethe-1  | lethe.loop.apply_ops | DEBUG | GRAPH_OPS_DONE: ops=6 fail=0 pending_calls=6 total_attempted=12 pre_emb=6
+lethe-1  | lethe.tools.executor | DEBUG | TOOL_EXEC: tool=web_search task=2adf8c8a params={"queries": ["site:aave.com protocol overview how it works", "Aave decentralized lending protocol mechanics 2024", "Aave V3 features overcollateralized flash loans"]}
+lethe-1  | lethe.tools.executor | DEBUG | TOOL_EXEC: tool=web_search task=dfbfe977 params={"queries": ["site:aave.com AAVE token utility tokenomics", "AAVE token total supply distribution safety module staking", "Aave tokenomics buy burn emissions mechanism"]}
+lethe-1  | lethe.tools.executor | DEBUG | TOOL_EXEC: tool=web_search task=879b2f9a params={"queries": ["site:aave.com supported chains networks deployment", "Aave V2 vs V3 differences multi-chain", "Aave deployed blockchains Ethereum Arbitrum Optimism Base"]}
+lethe-1  | lethe.tools.executor | DEBUG | TOOL_EXEC: tool=web_search task=4670bca4 params={"queries": ["site:aave.com security audits safety module", "Aave bug bounty program history incidents exploits", "Aave security track record formal audits"]}
+lethe-1  | lethe.tools.executor | DEBUG | TOOL_EXEC: tool=web_search task=9ae645e3 params={"queries": ["site:aave.com governance DAO how it works", "Aave governance proposal process voting timelock", "Aave DAO delegation sub-DAOs innovations"]}
+lethe-1  | lethe.tools.executor | DEBUG | TOOL_EXEC: tool=web_search task=3d372682 params={"queries": ["site:aave.com latest updates news 2024 2025", "Aave recent developments new features announcements", "Aave protocol upgrades GHO stablecoin 2024"]}
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='site:aave.com protocol overview how it works' dim=2560 session_pressure=0.000 time_budget=14400s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave decentralized lending protocol mechanics 2024' dim=2560 session_pressure=0.000 time_budget=14400s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave V3 features overcollateralized flash loans' dim=2560 session_pressure=0.000 time_budget=14400s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='site:aave.com AAVE token utility tokenomics' dim=2560 session_pressure=0.000 time_budget=14400s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='AAVE token total supply distribution safety module staking' dim=2560 session_pressure=0.000 time_budget=14400s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave tokenomics buy burn emissions mechanism' dim=2560 session_pressure=0.000 time_budget=14400s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='site:aave.com supported chains networks deployment' dim=2560 session_pressure=0.000 time_budget=14400s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave V2 vs V3 differences multi-chain' dim=2560 session_pressure=0.000 time_budget=14400s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave deployed blockchains Ethereum Arbitrum Optimism Base' dim=2560 session_pressure=0.000 time_budget=14400s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='site:aave.com security audits safety module' dim=2560 session_pressure=0.000 time_budget=14400s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave bug bounty program history incidents exploits' dim=2560 session_pressure=0.000 time_budget=14400s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave security track record formal audits' dim=2560 session_pressure=0.000 time_budget=14400s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='site:aave.com governance DAO how it works' dim=2560 session_pressure=0.000 time_budget=14400s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave governance proposal process voting timelock' dim=2560 session_pressure=0.000 time_budget=14400s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave DAO delegation sub-DAOs innovations' dim=2560 session_pressure=0.000 time_budget=14400s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='site:aave.com latest updates news 2024 2025' dim=2560 session_pressure=0.000 time_budget=14400s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave recent developments new features announcements' dim=2560 session_pressure=0.000 time_budget=14400s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave protocol upgrades GHO stablecoin 2024' dim=2560 session_pressure=0.000 time_budget=14400s
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='site:aave.com protocol overview how it works' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_EMPTY: query='site:aave.com protocol overview how it works' page=1 no results
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: no URLs discovered, returning empty result
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_EMPTY: query='site:aave.com protocol overview how it works' returned 0 pages
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave decentralized lending protocol mechanics 2024' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V3 features overcollateralized flash loans' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='site:aave.com AAVE token utility tokenomics' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_EMPTY: query='site:aave.com AAVE token utility tokenomics' page=1 no results
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: no URLs discovered, returning empty result
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_EMPTY: query='site:aave.com AAVE token utility tokenomics' returned 0 pages
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='AAVE token total supply distribution safety module staking' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave tokenomics buy burn emissions mechanism' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='site:aave.com supported chains networks deployment' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_EMPTY: query='site:aave.com supported chains networks deployment' page=1 no results
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: no URLs discovered, returning empty result
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_EMPTY: query='site:aave.com supported chains networks deployment' returned 0 pages
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V2 vs V3 differences multi-chain' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave deployed blockchains Ethereum Arbitrum Optimism Base' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='site:aave.com security audits safety module' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_EMPTY: query='site:aave.com security audits safety module' page=1 no results
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: no URLs discovered, returning empty result
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_EMPTY: query='site:aave.com security audits safety module' returned 0 pages
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave bug bounty program history incidents exploits' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave security track record formal audits' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='site:aave.com governance DAO how it works' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_EMPTY: query='site:aave.com governance DAO how it works' page=1 no results
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: no URLs discovered, returning empty result
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_EMPTY: query='site:aave.com governance DAO how it works' returned 0 pages
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave governance proposal process voting timelock' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave DAO delegation sub-DAOs innovations' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='site:aave.com latest updates news 2024 2025' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_EMPTY: query='site:aave.com latest updates news 2024 2025' page=1 no results
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: no URLs discovered, returning empty result
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_EMPTY: query='site:aave.com latest updates news 2024 2025' returned 0 pages
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave recent developments new features announcements' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave protocol upgrades GHO stablecoin 2024' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | INFO | SEARCH_BACKOFF_RESET: engines recovered after 6 consecutive failures
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave decentralized lending protocol mechanics 2024 aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave decentralized lending protocol mechanics 2024 aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave decentralized lending protocol mechanics 2024 en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V3 features overcollateralized flash loans aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V3 features overcollateralized flash loans en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V3 features overcollateralized flash loans aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='AAVE token total supply distribution safety module staking en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='AAVE token total supply distribution safety module staking aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='AAVE token total supply distribution safety module staking aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave tokenomics buy burn emissions mechanism aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave tokenomics buy burn emissions mechanism en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave tokenomics buy burn emissions mechanism aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V2 vs V3 differences multi-chain aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V2 vs V3 differences multi-chain aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V2 vs V3 differences multi-chain en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave deployed blockchains Ethereum Arbitrum Optimism Base en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave deployed blockchains Ethereum Arbitrum Optimism Base aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave deployed blockchains Ethereum Arbitrum Optimism Base aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave bug bounty program history incidents exploits en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave bug bounty program history incidents exploits aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave bug bounty program history incidents exploits aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave security track record formal audits en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave security track record formal audits aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave security track record formal audits aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave governance proposal process voting timelock aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave governance proposal process voting timelock aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave governance proposal process voting timelock en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave DAO delegation sub-DAOs innovations en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave DAO delegation sub-DAOs innovations aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave DAO delegation sub-DAOs innovations aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave recent developments new features announcements aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave recent developments new features announcements aave.org' engines=['brave', 'duckduckgo', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave recent developments new features announcements en.wikipedia.org' engines=['brave', 'duckduckgo', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave protocol upgrades GHO stablecoin 2024 aave.com' engines=['brave', 'duckduckgo', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave protocol upgrades GHO stablecoin 2024 en.wikipedia.org' engines=['brave', 'duckduckgo', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave protocol upgrades GHO stablecoin 2024 aave.org' engines=['brave', 'duckduckgo', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=46 ranked=41 top_ga=0.906
+lethe-1  | lethe.drivers.browser | DEBUG | CDP_RESOLVE: ws://cloakbrowser:9222 → ws://cloakbrowser:9222/devtools/browser/8ba7d1b4-253e-430c-8d51-f843d2debf50
+lethe-1  | lethe.drivers.browser | INFO | Connected to CloakBrowser at ws://cloakbrowser:9222/devtools/browser/8ba7d1b4-253e-430c-8d51-f843d2debf50
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=79 ranked=73 top_ga=0.898
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://coingape.com/education/what-is-aave/
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=37 ranked=32 top_ga=0.851
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://coingape.com/education/what-is-aave/ chunks=32
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=39 ranked=34 top_ga=0.817
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://coinlaw.io/history-of-defi/
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=39 ranked=35 top_ga=0.821
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://coinlaw.io/history-of-defi/ chunks=77
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.864 psi=0.079 recon=0.101 ig=0.189 b=0.000 p=0.079 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.856 psi=0.148 recon=0.118 ig=0.186 b=0.000 p=0.148 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.841 psi=0.197 recon=0.121 ig=0.218 b=0.000 p=0.196 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=58 ranked=49 top_ga=0.910
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://hub.easycrypto.com/aave-token
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://hub.easycrypto.com/aave-token chunks=58
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=83 ranked=71 top_ga=0.875
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=5 score=0.806 psi=0.217 recon=0.129 ig=0.294 b=0.000 p=0.217 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.843 psi=0.079 recon=0.139 ig=0.185 b=0.000 p=0.078 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=79 ranked=70 top_ga=0.884
+lethe-1  | lethe.search.fetch | DEBUG | EXTRACT_EMPTY: url=https://scholarworks.sjsu.edu/cgi/viewcontent.cgi?article=2374&context=etd_projects html_len=174
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://scholarworks.sjsu.edu/cgi/viewcontent.cgi?article=2374&context=etd_projects chunks=1
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://zignaly.com/crypto-finances/income/crypto-lending-platforms
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://www.figment.io/
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://www.figment.io/ chunks=42
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://zignaly.com/crypto-finances/income/crypto-lending-platforms chunks=62
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://seekingalpha.com/symbol/AAVE-USD
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://onlinelibrary.wiley.com/doi/10.1002/ijfe.3157
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_403: url=https://onlinelibrary.wiley.com/doi/10.1002/ijfe.3157
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://seekingalpha.com/symbol/AAVE-USD chunks=2
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=79 ranked=68 top_ga=0.899
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.858 psi=0.142 recon=0.138 ig=0.149 b=0.000 p=0.141 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=10 score=0.705 psi=0.022 recon=0.171 ig=0.494 b=0.000 p=0.022 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=82 ranked=72 top_ga=0.839
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.845 psi=0.207 recon=0.125 ig=0.201 b=0.000 p=0.207 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=5 score=0.811 psi=0.239 recon=0.122 ig=0.292 b=0.000 p=0.238 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://dune.com/
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://dune.com/ chunks=6
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://wikidocs.net/326585
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_403: url=https://wikidocs.net/326585
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=106 ranked=87 top_ga=0.924
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=121 ranked=110 top_ga=0.872
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.823 psi=0.078 recon=0.174 ig=0.181 b=0.000 p=0.078 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_NO_RESP: url=https://mas-digital.io/unpacking-aave-coin-a-deep-dive-into-a-defi-powerhouse/
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://mas-digital.io/unpacking-aave-coin-a-deep-dive-into-a-defi-powerhouse/ chunks=18
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=10 score=0.751 psi=0.168 recon=0.111 ig=0.457 b=0.000 p=0.168 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.788 psi=0.106 recon=0.196 ig=0.239 b=0.000 p=0.105 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://1inch.com/
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://1inch.com/ chunks=13
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.769 psi=0.122 recon=0.205 ig=0.274 b=0.000 p=0.122 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_NO_RESP: url=https://d1c2gz5q23tkk0.cloudfront.net/shrine_store/uploads/networks/492/communication_news/1778194/b43d96e6fabcbdd3f09e4
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=5 score=0.693 psi=0.034 recon=0.247 ig=0.411 b=0.000 p=0.034 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.fetch | DEBUG | ADAPTER_FAIL: url=https://clawbot.ai/wiki/web3/ kind=text/html ValueError(All strings must be XML compatible: Unicode or ASCII, no NULL bytes or control characters)
+lethe-1  | lethe.search.engine | DEBUG | PIPELINE_FAIL: ValueError(All strings must be XML compatible: Unicode or ASCII, no NULL bytes or control c)
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://dl.acm.org/doi/full/10.1145/3638064
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_403: url=https://dl.acm.org/doi/full/10.1145/3638064
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=10 score=0.620 psi=0.004 recon=0.242 ig=0.596 b=0.000 p=0.004 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.drivers.browser | DEBUG | PDF_SKIP_LARGE: https://blogs.insead.edu/france-iaa/files/2022/10/Newsletter-55-INSEAD-Alumni-Cr size=15355707
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://thedefiant.io/news/defi/aave-proposes-protocol-wide-risk-framework-after-kelpdao-exploit
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://thedefiant.io/news/defi/aave-proposes-protocol-wide-risk-framework-after-kelpdao-exploit chunks=19
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://www.researchgate.net/publication/403391426_CAUSES_OF_SECURITY_VULNERABILITIES_IN_DeFi_PLATFORMS_AND_PROPOSED_SOL
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_403: url=https://www.researchgate.net/publication/403391426_CAUSES_OF_SECURITY_VULNERABILITIES_IN_DeFi_PLATFO
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.783 psi=0.078 recon=0.248 ig=0.172 b=0.000 p=0.078 w=0.000 fail_ratio=0.50
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.761 psi=0.131 recon=0.229 ig=0.256 b=0.000 p=0.131 w=0.000 fail_ratio=0.33
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.729 psi=0.126 recon=0.242 ig=0.316 b=0.000 p=0.125 w=0.000 fail_ratio=0.25
+lethe-1  | lethe.search.engine | DEBUG | DOMAIN_SKIP: url=https://d1c2gz5q23tkk0.cloudfront.net/shrine_store/uploads/networks/492/communic domain=d1c2gz5q23tkk0.cloudfront.net fails=1 p=0.22
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=5 score=0.672 psi=0.054 recon=0.260 ig=0.436 b=0.000 p=0.054 w=0.000 fail_ratio=0.17
+lethe-1  | lethe.drivers.browser | DEBUG | PDF_SKIP_LARGE: https://downloads.ctfassets.net/o10es7wu5gm1/4aWAqf9u1K41rJJqn87XbZ/04f9f51a304f size=64229249
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.814 psi=0.078 recon=0.190 ig=0.179 b=0.000 p=0.078 w=0.000 fail_ratio=0.50
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://papers.ssrn.com/sol3/Delivery.cfm/6522500.pdf?abstractid=6522500&mirid=1
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_403: url=https://papers.ssrn.com/sol3/Delivery.cfm/6522500.pdf?abstractid=6522500&mirid=1
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.782 psi=0.112 recon=0.195 ig=0.252 b=0.000 p=0.112 w=0.000 fail_ratio=0.33
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.763 psi=0.131 recon=0.208 ig=0.282 b=0.000 p=0.130 w=0.000 fail_ratio=0.25
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_404: url=https://cms.crdcu.gov.ng/wiki/learn-to-buy-aave-digital-speedy-hassle-free-how-to
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_404: url=https://cms.crdcu.gov.ng/wiki/learn-to-buy-aave-digital-speedy-hassle-free-how-to
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=10 score=0.597 psi=0.008 recon=0.268 ig=0.611 b=0.000 p=0.008 w=0.000 fail_ratio=0.09
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=5 score=0.716 psi=0.086 recon=0.224 ig=0.377 b=0.000 p=0.086 w=0.000 fail_ratio=0.17
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_404: url=https://lu.edu.af/wiki/how-can-i-buy-aave-value-charges-beginner-handbook
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_404: url=https://lu.edu.af/wiki/how-can-i-buy-aave-value-charges-beginner-handbook
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://www.researchgate.net/publication/383760305_How_Do_Decentralized_Finance_Protocols_Compare_to_Traditional_Financi
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_403: url=https://www.researchgate.net/publication/383760305_How_Do_Decentralized_Finance_Protocols_Compare_to
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.812 psi=0.078 recon=0.195 ig=0.178 b=0.000 p=0.078 w=0.000 fail_ratio=0.67
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_NO_RESP: url=https://aave-eth-v3.org/
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=10 score=0.622 psi=0.010 recon=0.237 ig=0.594 b=0.000 p=0.010 w=0.000 fail_ratio=0.09
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.802 psi=0.146 recon=0.170 ig=0.245 b=0.000 p=0.146 w=0.000 fail_ratio=0.50
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.784 psi=0.186 recon=0.168 ig=0.290 b=0.000 p=0.186 w=0.000 fail_ratio=0.40
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=5 score=0.760 psi=0.210 recon=0.173 ig=0.343 b=0.000 p=0.210 w=0.000 fail_ratio=0.29
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.780 psi=0.078 recon=0.253 ig=0.171 b=0.000 p=0.077 w=0.000 fail_ratio=0.50
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_NO_RESP: url=https://sgpd.sps.ce.gov.br/buy/how-can-i-buy-aave-legitimate-risks-charges-fundamental-procedure81
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_503: url=https://www.belfercenter.org/sites/default/files/2024-08/TAPP_CaseProfilesDAO.pdf
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.781 psi=0.149 recon=0.208 ig=0.244 b=0.000 p=0.149 w=0.000 fail_ratio=0.33
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.789 psi=0.211 recon=0.177 ig=0.276 b=0.000 p=0.211 w=0.000 fail_ratio=0.25
+lethe-1  | lethe.search.fetch | DEBUG | ADAPTER_FAIL: url=https://huggingface.co/datasets/Poupou/Gitcoin-Grant-DataBuilder/resolve/11890d5 kind=text/html ValueError(All strings must be XML compatible: Unicode or ASCII, no NULL bytes or control characters)
+lethe-1  | trafilatura.utils | ERROR | parsed tree length: 1, wrong data type or not valid HTML
+lethe-1  | trafilatura.core | ERROR | empty HTML tree: None
+lethe-1  | trafilatura.utils | ERROR | parsed tree length: 1, wrong data type or not valid HTML
+lethe-1  | trafilatura.utils | ERROR | parsed tree length: 1, wrong data type or not valid HTML
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_EXTRACT_EMPTY: url=https://huggingface.co/datasets/Poupou/Gitcoin-Grant-DataBuilder/resolve/11890d5 domain=huggingface.co
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=5 score=0.771 psi=0.310 recon=0.170 ig=0.327 b=0.000 p=0.309 w=0.000 fail_ratio=0.17
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=10 score=0.691 psi=0.161 recon=0.167 ig=0.527 b=0.000 p=0.161 w=0.000 fail_ratio=0.09
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.859 psi=0.079 recon=0.109 ig=0.188 b=0.000 p=0.079 w=0.000 fail_ratio=0.67
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://www.politesi.polimi.it/retrieve/2906351d-ec1b-40d5-9f1d-457e1021e25d/2024_12_Paoletti_Orsini.pdf
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://www.sciencedirect.com/science/article/pii/S2096720926000576
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_403: url=https://www.politesi.polimi.it/retrieve/2906351d-ec1b-40d5-9f1d-457e1021e25d/2024_12_Paoletti_Orsini
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_NO_RESP: url=https://www.sciencepubco.com/index.php/IJBAS/article/download/33319/18076/68994
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_403: url=https://www.sciencedirect.com/science/article/pii/S2096720926000576
+lethe-1  | lethe.search.engine | DEBUG | DOMAIN_SKIP: url=https://www.politesi.polimi.it/retrieve/7a2d41b4-dc5b-4192-b367-0fc84fd72bb9/202 domain=politesi.polimi.it fails=1 p=0.22
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://www.ark-invest.com/articles/analyst-research/defi-is-following-the-saas-and-fintech-playbooks
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_403: url=https://www.ark-invest.com/articles/analyst-research/defi-is-following-the-saas-and-fintech-playbook
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.822 psi=0.103 recon=0.140 ig=0.240 b=0.000 p=0.102 w=0.000 fail_ratio=0.50
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://www.theblock.co/post/366397/aaves-parabolic-growth-towards-50-billion-tvl-signals-iinstitutional-embrace-of-defi
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_403: url=https://www.theblock.co/post/366397/aaves-parabolic-growth-towards-50-billion-tvl-signals-iinstituti
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.807 psi=0.126 recon=0.137 ig=0.280 b=0.000 p=0.126 w=0.000 fail_ratio=0.40
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=5 score=0.787 psi=0.163 recon=0.141 ig=0.322 b=0.000 p=0.162 w=0.000 fail_ratio=0.29
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://medium.com/@gwrx2005/a-comparative-analysis-of-decentralized-lending-protocol-vendors-liquidity-mechanisms-risk-
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_403: url=https://medium.com/@gwrx2005/a-comparative-analysis-of-decentralized-lending-protocol-vendors-liquid
+lethe-1  | lethe.drivers.browser | WARNING | RENDER_GLOBAL_TIMEOUT: url=https://aave-eth-v3.org/ timeout_ms=90000
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://www.bloomberg.com/features/2022-the-crypto-story/
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_FAIL: url=https://aave-eth-v3.org/ ConnectError([Errno -2] Name or service not known)
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://www.bloomberg.com/features/2022-the-crypto-story/ chunks=701
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=15 score=0.663 psi=0.010 recon=0.195 ig=0.573 b=0.000 p=0.010 w=0.000 fail_ratio=0.29
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.819 psi=0.079 recon=0.182 ig=0.180 b=0.000 p=0.078 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.827 psi=0.148 recon=0.147 ig=0.218 b=0.000 p=0.147 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | DOMAIN_SKIP: url=https://papers.ssrn.com/sol3/Delivery.cfm/SSRN_ID4326903_code5654106.pdf?abstrac domain=papers.ssrn.com fails=1 p=0.22
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.831 psi=0.211 recon=0.137 ig=0.222 b=0.000 p=0.211 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=5 score=0.796 psi=0.273 recon=0.140 ig=0.306 b=0.000 p=0.273 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=10 score=0.748 psi=0.238 recon=0.131 ig=0.436 b=0.000 p=0.238 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.drivers.browser | WARNING | RENDER_GLOBAL_TIMEOUT: url=https://www.keskinlojistik.com.tr/investing/en/toncoin-vs-solana-developer-exper timeout_ms=90000
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.828 psi=0.079 recon=0.165 ig=0.182 b=0.001 p=0.078 w=0.000 fail_ratio=0.75
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://www.keskinlojistik.com.tr/investing/en/toncoin-vs-solana-developer-experience-comparison chunks=6
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.838 psi=0.147 recon=0.154 ig=0.176 b=0.001 p=0.147 w=0.000 fail_ratio=0.60
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.834 psi=0.213 recon=0.159 ig=0.177 b=0.001 p=0.213 w=0.000 fail_ratio=0.50
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://www.sygnum.com/research/no-research_topic/learn-more-about-aave/
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_403: url=https://www.sygnum.com/research/no-research_topic/learn-more-about-aave/
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=10 score=0.712 psi=0.155 recon=0.183 ig=0.450 b=0.001 p=0.154 w=0.000 fail_ratio=0.17
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=5 score=0.774 psi=0.176 recon=0.164 ig=0.321 b=0.001 p=0.175 w=0.000 fail_ratio=0.38
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_NO_RESP: url=https://repository.tudelft.nl/file/File_d025811a-c21f-4502-8618-c6d0bb3bee7e
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=15 score=0.655 psi=0.027 recon=0.136 ig=0.666 b=0.001 p=0.027 w=0.000 fail_ratio=0.21
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_NO_RESP: url=https://nsp.lse.ac.uk/articles/149/files/65913c9541675.pdf
+lethe-1  | lethe.search.engine | DEBUG | DOMAIN_SKIP: url=https://www.sciencepubco.com/index.php/IJBAS/article/download/33319/18076/68994 domain=sciencepubco.com fails=1 p=0.22
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.858 psi=0.079 recon=0.111 ig=0.188 b=0.001 p=0.079 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.836 psi=0.133 recon=0.119 ig=0.231 b=0.001 p=0.133 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_460: url=https://www.investopedia.com/terms/s/smart-contracts.asp
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_403: url=https://www.investopedia.com/terms/s/smart-contracts.asp
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.830 psi=0.186 recon=0.111 ig=0.260 b=0.001 p=0.185 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=5 score=0.800 psi=0.216 recon=0.121 ig=0.319 b=0.001 p=0.216 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://docs.polygon.technology/chain-development/cdk
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://docs.polygon.technology/chain-development/cdk chunks=11
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://www.researchgate.net/publication/350653995_Unchaining_Collective_Intelligence_for_Science_Research_and_Technolog
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_403: url=https://www.researchgate.net/publication/350653995_Unchaining_Collective_Intelligence_for_Science_Re
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=10 score=0.725 psi=0.046 recon=0.140 ig=0.489 b=0.001 p=0.045 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.fetch | DEBUG | ADAPTER_FAIL: url=https://dokumen.pub/the-great-web-30-glossary-all-you-need-to-know-about-blockch kind=text/html ValueError(All strings must be XML compatible: Unicode or ASCII, no NULL bytes or control characters)
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.786 psi=0.078 recon=0.242 ig=0.172 b=0.001 p=0.078 w=0.000 fail_ratio=0.50
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.789 psi=0.149 recon=0.190 ig=0.257 b=0.001 p=0.149 w=0.000 fail_ratio=0.33
+lethe-1  | lethe.search.engine | DEBUG | PIPELINE_FAIL: ValueError(All strings must be XML compatible: Unicode or ASCII, no NULL bytes or control c)
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.792 psi=0.214 recon=0.172 ig=0.273 b=0.001 p=0.214 w=0.000 fail_ratio=0.25
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=5 score=0.786 psi=0.328 recon=0.161 ig=0.302 b=0.001 p=0.328 w=0.000 fail_ratio=0.17
+lethe-1  | lethe.search.fetch | DEBUG | EXTRACT_EMPTY: url=https://is.muni.cz/th/hyrel/Master_thesis_Blockchain_for_environmental_sustainability.pdf html_len=174
+lethe-1  | lethe.drivers.browser | WARNING | RENDER_GLOBAL_TIMEOUT: url=https://daostar.org/research/delegating_decentralization.pdf timeout_ms=90000
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=10 score=0.753 psi=0.442 recon=0.156 ig=0.389 b=0.001 p=0.442 w=0.000 fail_ratio=0.09
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://www.researchgate.net/publication/361558958_Liquidity_Risks_in_Lending_Protocols_LPs_Evidence_from_Aave_Protocol
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_403: url=https://www.researchgate.net/publication/361558958_Liquidity_Risks_in_Lending_Protocols_LPs_Evidence
+lethe-1  | lethe.drivers.browser | WARNING | RENDER_GLOBAL_TIMEOUT: url=https://tokenterminal.com/ timeout_ms=90000
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://tokenterminal.com/ chunks=32
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://aras.com/en
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://www.investopedia.com/decentralized-finance-defi-5113835
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_403: url=https://www.investopedia.com/decentralized-finance-defi-5113835
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://aras.com/en chunks=15
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=15 score=0.562 psi=0.043 recon=0.262 ig=0.714 b=0.001 p=0.043 w=0.000 fail_ratio=0.06
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://stackoverflow.com/questions/25927914/git-error-please-make-sure-you-have-the-correct-access-rights-and-the-repos
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://stackoverflow.com/questions/25927914/git-error-please-make-sure-you-have-the-correct-access- chunks=6
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://www.coinbase.com/pl/learn/crypto-basics/defi-tokens-and-altcoins
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://www.coinbase.com/pl/learn/crypto-basics/defi-tokens-and-altcoins chunks=163
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=20 score=0.546 psi=0.289 recon=0.269 ig=0.742 b=0.001 p=0.288 w=0.000 fail_ratio=0.05
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_FAIL: url=https://sgpd.sps.ce.gov.br/buy/how-can-i-buy-aave-legitimate-risks-charges-funda ConnectTimeout()
+lethe-1  | lethe.search.fetch | DEBUG | EXTRACT_EMPTY: url=https://arbitrum.io/ html_len=311135
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_403: url=https://arbitrum.io/
+lethe-1  | lethe.drivers.browser | WARNING | RENDER_GLOBAL_TIMEOUT: url=https://spectrum.library.concordia.ca/id/eprint/995068/1/Rahimian_PhD_S2025.pdf timeout_ms=90000
+lethe-1  | lethe.drivers.browser | WARNING | RENDER_GLOBAL_TIMEOUT: url=https://rabby.io/ timeout_ms=90000
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://rabby.io/ chunks=1
+lethe-1  | lethe.drivers.browser | WARNING | RENDER_GLOBAL_TIMEOUT: url=https://seekingalpha.com/symbol/AAVE-USD timeout_ms=90000
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://seekingalpha.com/symbol/AAVE-USD chunks=2
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_NO_RESP: url=https://theaa-e.com/
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_404: url=https://theaa-e.com/
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=15 score=0.586 psi=0.196 recon=0.276 ig=0.628 b=0.001 p=0.196 w=0.000 fail_ratio=0.25
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=20 score=0.654 psi=0.069 recon=0.159 ig=0.641 b=0.001 p=0.068 w=0.000 fail_ratio=0.20
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=15 score=0.588 psi=0.052 recon=0.245 ig=0.665 b=0.001 p=0.051 w=0.000 fail_ratio=0.12
+lethe-1  | lethe.drivers.browser | WARNING | RENDER_GLOBAL_TIMEOUT: url=https://theblockchainforgood.org/wp-content/uploads/2023/01/Rapport-2022-ok_ENG- timeout_ms=90000
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://www.coinbase.com/en-in/converter/prare/rsr
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_403: url=https://www.coinbase.com/en-in/converter/prare/rsr
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=10 score=0.710 psi=0.049 recon=0.148 ig=0.506 b=0.001 p=0.048 w=0.000 fail_ratio=0.29
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://blofin.com/academy/education/timelock-dead-mans-switch
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://blofin.com/academy/education/timelock-dead-mans-switch chunks=66
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://www.emerald.com/ftisy/article/9/2/53/1334787/Decentralized-autonomous-organizations-market-meta
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_403: url=https://www.emerald.com/ftisy/article/9/2/53/1334787/Decentralized-autonomous-organizations-market-m
+lethe-1  | lethe.drivers.browser | DEBUG | PDF_HTTP_403: url=https://www.iosco.org/library/pubdocs/pdf/IOSCOPD744.pdf
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=18 duration=277.0s exit=pool_drained fetch=[attempted=24 ok=18 fail=6 cancelled=0] recon=0.285 top5_ga=['0.79', '0.77', '0.76', '0.75', '0.74'] top5_nov=['0.47', '0.57', '0.72', '1.00', '0.61'] ig_ema=0.668
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave tokenomics buy burn emissions mechanism' -> 18 pages, top_ga=0.79 (new evidence gathered)
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_404: url=https://www.bitget.com/es/academy/12560603866955
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_404: url=https://www.bitget.com/es/academy/12560603866955
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=20 score=0.661 psi=0.327 recon=0.227 ig=0.541 b=0.001 p=0.326 w=0.000 fail_ratio=0.31
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://www.globalscientificjournal.com/researchpaper/Web3_A_comprehensive_research_guide_to_decentralized_technologies_
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=15 score=0.630 psi=0.099 recon=0.194 ig=0.639 b=0.001 p=0.098 w=0.000 fail_ratio=0.17
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=20 score=0.558 psi=0.338 recon=0.268 ig=0.713 b=0.001 p=0.337 w=0.000 fail_ratio=0.09
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=15 score=0.626 psi=0.033 recon=0.175 ig=0.679 b=0.001 p=0.032 w=0.000 fail_ratio=0.06
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=20 score=0.609 psi=0.075 recon=0.194 ig=0.692 b=0.001 p=0.074 w=0.000 fail_ratio=0.13
+lethe-1  | lethe.drivers.browser | WARNING | RENDER_GLOBAL_TIMEOUT: url=https://backend.orbit.dtu.dk/ws/files/338181953/James_Hsin-yu_Chiang.pdf timeout_ms=90000
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=22 duration=296.0s exit=pool_drained fetch=[attempted=24 ok=22 fail=2 cancelled=0] recon=0.274 top5_ga=['0.81', '0.80', '0.77', '0.77', '0.77'] top5_nov=['1.00', '0.41', '0.60', '0.65', '0.27'] ig_ema=0.733
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave V2 vs V3 differences multi-chain' -> 22 pages, top_ga=0.81 (new evidence gathered)
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=20 score=0.620 psi=0.268 recon=0.176 ig=0.692 b=0.001 p=0.268 w=0.000 fail_ratio=0.05
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://beincrypto.com/aave-token-holders-revenue-sharing-plan/
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_403: url=https://beincrypto.com/aave-token-holders-revenue-sharing-plan/
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://research.titanfx.com/crypto-trading/aave
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://research.titanfx.com/crypto-trading/aave chunks=55
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=10 score=0.687 psi=0.019 recon=0.170 ig=0.532 b=0.001 p=0.018 w=0.000 fail_ratio=0.44
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_NO_RESP: url=https://tenderly.co/solutions/incident
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://tenderly.co/solutions/incident chunks=24
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://www.researchgate.net/publication/385686538_The_rise_and_fall_of_cryptocurrencies_defining_the_economic_and_socia
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_403: url=https://www.researchgate.net/publication/385686538_The_rise_and_fall_of_cryptocurrencies_defining_th
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=15 score=0.678 psi=0.159 recon=0.157 ig=0.574 b=0.001 p=0.158 w=0.000 fail_ratio=0.21
+lethe-1  | lethe.search.engine | DEBUG | DOMAIN_SKIP: url=https://www.researchgate.net/publication/395898702_Is_decentralized_finance_actu domain=researchgate.net fails=5 p=0.71
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_NO_RESP: url=https://sasan.com.tr/market-activity/en/exocore-restaking-guide-2026
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://sasan.com.tr/market-activity/en/exocore-restaking-guide-2026 chunks=1
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=15 score=0.663 psi=0.054 recon=0.169 ig=0.606 b=0.001 p=0.053 w=0.000 fail_ratio=0.06
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=23 duration=322.4s exit=pool_drained fetch=[attempted=33 ok=23 fail=10 cancelled=0] recon=0.228 top5_ga=['0.90', '0.89', '0.88', '0.87', '0.87'] top5_nov=['1.00', '0.16', '0.32', '0.45', '0.22'] ig_ema=0.663
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave V3 features overcollateralized flash loans' -> 23 pages, top_ga=0.90 (new evidence gathered)
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://www.ulam.io/blog/exploring-base-a-layer-2-blockchain-from-coinbase
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://www.ulam.io/blog/exploring-base-a-layer-2-blockchain-from-coinbase chunks=76
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://www.fireblocks.com/
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://www.fireblocks.com/ chunks=3
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_NO_RESP: url=https://www.livebitcoinnews.com/aave-proposes-new-framework-to-tighten-crypto-asset-listings/
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=20 score=0.628 psi=0.107 recon=0.175 ig=0.682 b=0.001 p=0.106 w=0.000 fail_ratio=0.05
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://bitcoinworld.co.in/aave-unaffected-cowswap-frontend-hack/
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://www.livebitcoinnews.com/aave-proposes-new-framework-to-tighten-crypto-asset-listings/ chunks=21
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://bitcoinworld.co.in/aave-unaffected-cowswap-frontend-hack/ chunks=26
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://1inch.com/
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://1inch.com/ chunks=13
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://www.certik.com/
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://www.certik.com/ chunks=70
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=25 score=0.637 psi=0.689 recon=0.156 ig=0.686 b=0.001 p=0.678 w=0.033 fail_ratio=0.17
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_TERM: reason=converged psi=0.708 b=0.001 p=0.698 w=0.032 pages=26
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=26 duration=341.0s exit=converged fetch=[attempted=31 ok=26 fail=5 cancelled=0] recon=0.154 top5_ga=['0.91', '0.91', '0.91', '0.90', '0.90'] top5_nov=['0.30', '0.32', '0.49', '0.66', '0.27'] ig_ema=0.701
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave decentralized lending protocol mechanics 2024' -> 26 pages, top_ga=0.91 (new evidence gathered)
+lethe-1  | lethe.tools.executor | INFO | TOOL_RESULT: tool=web_search queries=3 fresh=3 cached=0 evidence=2106
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=15 score=0.631 psi=0.034 recon=0.175 ig=0.664 b=0.001 p=0.033 w=0.000 fail_ratio=0.35
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=24 duration=348.8s exit=pool_drained fetch=[attempted=26 ok=24 fail=2 cancelled=0] recon=0.272 top5_ga=['0.83', '0.80', '0.78', '0.78', '0.78'] top5_nov=['1.00', '0.48', '0.67', '0.34', '0.28'] ig_ema=0.751
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='AAVE token total supply distribution safety module staking' -> 24 pages, top_ga=0.83 (new evidence gathered)
+lethe-1  | lethe.tools.executor | INFO | TOOL_RESULT: tool=web_search queries=3 fresh=3 cached=0 evidence=1697
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=15 score=0.666 psi=0.063 recon=0.146 ig=0.628 b=0.001 p=0.062 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://www.sciencedirect.com/science/article/pii/S0890838923001270
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_403: url=https://www.sciencedirect.com/science/article/pii/S0890838923001270
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=15 score=0.645 psi=0.053 recon=0.170 ig=0.642 b=0.001 p=0.052 w=0.000 fail_ratio=0.12
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=20 score=0.630 psi=0.246 recon=0.158 ig=0.701 b=0.001 p=0.246 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.fetch | DEBUG | EXTRACT_EMPTY: url=https://www.findas.org/tokenomics-review/coins/the-tokenomics-of-aave/r/387BvMR29MDEQpzx9cg7fe html_len=424958
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_EXTRACT_EMPTY: url=https://www.findas.org/tokenomics-review/coins/the-tokenomics-of-aave/r/387BvMR2 domain=www.findas.org
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=20 score=0.628 psi=0.040 recon=0.169 ig=0.687 b=0.001 p=0.039 w=0.000 fail_ratio=0.09
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=20 score=0.680 psi=0.289 recon=0.161 ig=0.564 b=0.001 p=0.288 w=0.000 fail_ratio=0.23
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=25 score=0.605 psi=0.544 recon=0.202 ig=0.688 b=0.001 p=0.543 w=0.000 fail_ratio=0.11
+lethe-1  | lethe.drivers.browser | DEBUG | PDF_HTTP_429: url=https://spiral.imperial.ac.uk/bitstreams/51d5a44a-ecdf-429f-b9f1-b9a3b9da8f67/download
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://www.sciencedirect.com/science/article/pii/S2096720925001642
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_403: url=https://www.sciencedirect.com/science/article/pii/S2096720925001642
+lethe-1  | lethe.drivers.browser | DEBUG | PDF_HTTP_403: url=https://www.iosco.org/library/pubdocs/pdf/IOSCOPD744.pdf
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=25 score=0.661 psi=0.646 recon=0.177 ig=0.588 b=0.001 p=0.646 w=0.000 fail_ratio=0.04
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=30 score=0.591 psi=0.498 recon=0.210 ig=0.713 b=0.001 p=0.488 w=0.018 fail_ratio=0.09
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_NO_RESP: url=https://upcommons.upc.edu/bitstreams/76bea72f-f717-41fd-a4ea-193adc73ec59/download
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=20 score=0.664 psi=0.348 recon=0.189 ig=0.567 b=0.001 p=0.347 w=0.000 fail_ratio=0.29
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_NO_RESP: url=https://universaar.uni-saarland.de/bitstream/20.500.11880/37622/1/thesis_johnnatan-6.pdf
+lethe-1  | lethe.drivers.browser | DEBUG | PDF_SKIP_LARGE: https://www.congress.gov/117/chrg/CHRG-117hhrg49769/CHRG-117hhrg49769.pdf size=16354675
+lethe-1  | lethe.drivers.browser | DEBUG | PDF_SKIP_LARGE: https://public.bnbstatic.com/static/files/research/full-year-2023-and-themes-for size=15945098
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_NO_RESP: url=https://ulb-dok.uibk.ac.at/download/pdf/9584994.pdf
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=30 score=0.626 psi=0.580 recon=0.184 ig=0.665 b=0.001 p=0.577 w=0.006 fail_ratio=0.03
+lethe-1  | lethe.drivers.browser | DEBUG | PDF_SKIP_LARGE: https://public.bnbstatic.com/static/files/research/half-year-2023.pdf size=30223768
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://pluang.com/en/news-feed/anak-perusahaan-aave-labs-terima-persetujuan-fca-untuk-ekspansi-uk
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://www.openpr.com/news/4372182/bitcoin-news-today-ignites-market-frenzy-as-chainlink-upgrades
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://pluang.com/en/news-feed/anak-perusahaan-aave-labs-terima-persetujuan-fca-untuk-ekspansi-uk chunks=1
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://www.openpr.com/news/4372182/bitcoin-news-today-ignites-market-frenzy-as-chainlink-upgrades chunks=48
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=25 score=0.649 psi=0.565 recon=0.162 ig=0.638 b=0.001 p=0.547 w=0.039 fail_ratio=0.19
+lethe-1  | lethe.search.engine | DEBUG | DOMAIN_SKIP: url=https://www.researchgate.net/publication/396292228_Fairness_in_Token_Delegation_ domain=researchgate.net fails=5 p=0.71
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=35 score=0.659 psi=0.537 recon=0.188 ig=0.577 b=0.001 p=0.534 w=0.006 fail_ratio=0.03
+lethe-1  | lethe.search.engine | DEBUG | DOMAIN_SKIP: url=https://dl.acm.org/doi/full/10.1145/3638064 domain=dl.acm.org fails=1 p=0.22
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=25 score=0.617 psi=0.567 recon=0.183 ig=0.698 b=0.001 p=0.546 w=0.044 fail_ratio=0.22
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://figshare.mq.edu.au/ndownloader/files/38135718
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://figshare.mq.edu.au/ndownloader/files/38135718 chunks=1
+lethe-1  | lethe.search.fetch | DEBUG | EXTRACT_EMPTY: url=https://metamask.io/ html_len=467098
+lethe-1  | lethe.search.engine | DEBUG | DOMAIN_SKIP: url=https://www.researchgate.net/publication/399172192_Concentration_in_governance_c domain=researchgate.net fails=5 p=0.71
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=25 score=0.642 psi=0.623 recon=0.164 ig=0.666 b=0.001 p=0.623 w=0.000 fail_ratio=0.07
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://www.authorea.com/doi/pdf/10.22541/au.177574483.34793689/v1
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://metamask.io/ chunks=3
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_403: url=https://www.authorea.com/doi/pdf/10.22541/au.177574483.34793689/v1
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=30 score=0.648 psi=0.651 recon=0.163 ig=0.638 b=0.001 p=0.638 w=0.033 fail_ratio=0.17
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://www.crunchbase.com/organization/ethlend
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_403: url=https://www.crunchbase.com/organization/ethlend
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=25 score=0.617 psi=0.654 recon=0.176 ig=0.704 b=0.001 p=0.654 w=0.000 fail_ratio=0.11
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_NO_RESP: url=https://run.unl.pt/bitstreams/cc7fd473-2e2e-48ef-992c-8698cea378f6/download
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_TERM: reason=converged psi=0.702 b=0.001 p=0.702 w=0.000 pages=26
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=26 duration=431.6s exit=converged fetch=[attempted=29 ok=26 fail=3 cancelled=0] recon=0.177 top5_ga=['0.88', '0.88', '0.88', '0.87', '0.87'] top5_nov=['0.21', '0.46', '0.70', '0.32', '0.48'] ig_ema=0.720
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave recent developments new features announcements' -> 26 pages, top_ga=0.88 (new evidence gathered)
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=30 score=0.655 psi=0.588 recon=0.161 ig=0.636 b=0.001 p=0.582 w=0.013 fail_ratio=0.06
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_TERM: reason=converged psi=0.707 b=0.001 p=0.696 w=0.032 pages=31
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=31 duration=433.9s exit=converged fetch=[attempted=37 ok=31 fail=6 cancelled=0] recon=0.163 top5_ga=['0.89', '0.88', '0.87', '0.87', '0.87'] top5_nov=['1.00', '0.62', '0.54', '0.27', '0.33'] ig_ema=0.651
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave security track record formal audits' -> 31 pages, top_ga=0.89 (new evidence gathered)
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://content.citivelocity.com/contentmodelui/aknetpublic/cm/Citi_BAS___Primer_on_Key_Innovations___Developments_in_Di
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=25 score=0.649 psi=0.636 recon=0.198 ig=0.592 b=0.001 p=0.611 w=0.061 fail_ratio=0.31
+lethe-1  | lethe.search.fetch | DEBUG | EXTRACT_EMPTY: url=https://scholarship.law.tamu.edu/cgi/viewcontent.cgi?article=3336&context=facscholar html_len=174
+lethe-1  | lethe.search.fetch | DEBUG | EXTRACT_EMPTY: url=https://scholarship.law.unc.edu/cgi/viewcontent.cgi?article=7072&context=nclr html_len=174
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://scholarship.law.tamu.edu/cgi/viewcontent.cgi?article=3336&context=facscholar chunks=1
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://scholarship.law.unc.edu/cgi/viewcontent.cgi?article=7072&context=nclr chunks=1
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=35 score=0.588 psi=0.724 recon=0.217 ig=0.712 b=0.001 p=0.719 w=0.016 fail_ratio=0.08
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_TERM: reason=converged psi=0.724 b=0.001 p=0.719 w=0.016 pages=35
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=35 duration=445.5s exit=converged fetch=[attempted=38 ok=35 fail=3 cancelled=0] recon=0.217 top5_ga=['0.86', '0.84', '0.84', '0.84', '0.83'] top5_nov=['0.36', '0.85', '0.16', '0.39', '0.33'] ig_ema=0.712
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave deployed blockchains Ethereum Arbitrum Optimism Base' -> 35 pages, top_ga=0.86 (new evidence gathered)
+lethe-1  | lethe.tools.executor | INFO | TOOL_RESULT: tool=web_search queries=3 fresh=3 cached=0 evidence=1758
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=30 score=0.588 psi=0.572 recon=0.186 ig=0.764 b=0.001 p=0.553 w=0.042 fail_ratio=0.21
+lethe-1  | lethe.search.engine | DEBUG | DOMAIN_SKIP: url=https://www.bitget.com/pl/academy/12560603865790 domain=bitget.com fails=1 p=0.22
+lethe-1  | lethe.search.engine | DEBUG | DOMAIN_SKIP: url=https://www.politesi.polimi.it/retrieve/6e8fcc8c-b659-47be-a2c1-f0b0bb3c5aea/Tes domain=politesi.polimi.it fails=1 p=0.22
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=40 score=0.627 psi=0.592 recon=0.189 ig=0.656 b=0.001 p=0.589 w=0.005 fail_ratio=0.02
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=30 score=0.721 psi=0.407 recon=0.220 ig=0.388 b=0.001 p=0.373 w=0.054 fail_ratio=0.27
+lethe-1  | lethe.search.engine | DEBUG | DOMAIN_SKIP: url=https://www.researchgate.net/publication/384081094_Systemic_Risk_in_the_Digital_ domain=researchgate.net fails=5 p=0.71
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=35 score=0.671 psi=0.733 recon=0.163 ig=0.592 b=0.001 p=0.730 w=0.011 fail_ratio=0.05
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_TERM: reason=converged psi=0.733 b=0.001 p=0.730 w=0.011 pages=35
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=35 duration=469.7s exit=converged fetch=[attempted=37 ok=35 fail=2 cancelled=0] recon=0.163 top5_ga=['0.92', '0.91', '0.91', '0.90', '0.90'] top5_nov=['0.30', '0.37', '0.24', '0.22', '0.41'] ig_ema=0.592
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave protocol upgrades GHO stablecoin 2024' -> 35 pages, top_ga=0.92 (new evidence gathered)
+lethe-1  | lethe.tools.executor | INFO | TOOL_RESULT: tool=web_search queries=3 fresh=3 cached=0 evidence=2049
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=45 score=0.595 psi=0.419 recon=0.194 ig=0.728 b=0.001 p=0.416 w=0.004 fail_ratio=0.02
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=35 score=0.572 psi=0.617 recon=0.193 ig=0.795 b=0.001 p=0.601 w=0.037 fail_ratio=0.19
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_NO_RESP: url=https://tenderly.co/
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://tenderly.co/ chunks=48
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://dl.acm.org/doi/abs/10.1145/3774904.3792715
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_403: url=https://dl.acm.org/doi/abs/10.1145/3774904.3792715
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://dl.acm.org/doi/10.1145/3564532
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_403: url=https://dl.acm.org/doi/10.1145/3564532
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=35 score=0.631 psi=0.406 recon=0.226 ig=0.604 b=0.001 p=0.376 w=0.048 fail_ratio=0.24
+lethe-1  | lethe.search.engine | DEBUG | DOMAIN_SKIP: url=https://public.bnbstatic.com/static/files/research/industry-map-mar26.pdf domain=public.bnbstatic.com fails=2 p=0.39
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_TERM: reason=converged psi=0.735 b=0.001 p=0.724 w=0.038 pages=38
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=38 duration=492.6s exit=converged fetch=[attempted=47 ok=38 fail=9 cancelled=0] recon=0.193 top5_ga=['0.90', '0.90', '0.90', '0.89', '0.88'] top5_nov=['0.26', '0.28', '0.24', '0.24', '0.14'] ig_ema=0.773
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave governance proposal process voting timelock' -> 38 pages, top_ga=0.90 (new evidence gathered)
+lethe-1  | lethe.search.fetch | DEBUG | EXTRACT_EMPTY: url=https://theses.hal.science/tel-05386734/file/these.pdf html_len=169
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=40 score=0.599 psi=0.243 recon=0.231 ig=0.678 b=0.001 p=0.206 w=0.046 fail_ratio=0.23
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=50 score=0.590 psi=0.638 recon=0.201 ig=0.731 b=0.001 p=0.634 w=0.008 fail_ratio=0.04
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_TERM: reason=converged psi=0.710 b=0.001 p=0.708 w=0.008 pages=51
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=51 duration=528.4s exit=converged fetch=[attempted=53 ok=51 fail=2 cancelled=0] recon=0.203 top5_ga=['0.89', '0.88', '0.86', '0.86', '0.85'] top5_nov=['0.26', '0.36', '0.72', '0.45', '0.74'] ig_ema=0.723
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave bug bounty program history incidents exploits' -> 51 pages, top_ga=0.89 (new evidence gathered)
+lethe-1  | lethe.tools.executor | INFO | TOOL_RESULT: tool=web_search queries=3 fresh=3 cached=0 evidence=3051
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=45 score=0.580 psi=0.561 recon=0.235 ig=0.717 b=0.001 p=0.541 w=0.042 fail_ratio=0.21
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=46 duration=534.7s exit=pool_drained fetch=[attempted=58 ok=46 fail=12 cancelled=0] recon=0.236 top5_ga=['0.86', '0.86', '0.85', '0.85', '0.85'] top5_nov=['0.08', '0.50', '0.47', '0.44', '0.29'] ig_ema=0.705
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave DAO delegation sub-DAOs innovations' -> 46 pages, top_ga=0.86 (new evidence gathered)
+lethe-1  | lethe.tools.executor | INFO | TOOL_RESULT: tool=web_search queries=3 fresh=3 cached=0 evidence=3585
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=1/50 items=256/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=2/50 items=512/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=3/50 items=768/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=4/50 items=1024/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=5/50 items=1280/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=6/50 items=1536/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=7/50 items=1792/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=8/50 items=2048/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=9/50 items=2304/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=10/50 items=2560/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=11/50 items=2816/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=12/50 items=3072/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=13/50 items=3328/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=14/50 items=3584/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=15/50 items=3840/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=16/50 items=4096/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=17/50 items=4352/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=18/50 items=4608/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=19/50 items=4864/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=20/50 items=5120/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=21/50 items=5376/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=22/50 items=5632/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=23/50 items=5888/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=24/50 items=6144/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=25/50 items=6400/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=26/50 items=6656/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=27/50 items=6912/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=28/50 items=7168/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=29/50 items=7424/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=30/50 items=7680/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=31/50 items=7936/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=32/50 items=8192/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=33/50 items=8448/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=34/50 items=8704/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=35/50 items=8960/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=36/50 items=9216/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=37/50 items=9472/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=38/50 items=9728/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=39/50 items=9984/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=40/50 items=10240/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=41/50 items=10496/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=42/50 items=10752/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=43/50 items=11008/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=44/50 items=11264/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=45/50 items=11520/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=46/50 items=11776/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=47/50 items=12032/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=48/50 items=12288/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=49/50 items=12544/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=50/50 items=12547/12547
+lethe-1  | lethe.loop.apply_ops | INFO | EV_DEDUP_EMBED: n=12547 duration=377.1s rate=33.3/s
+lethe-1  | lethe.loop.apply_ops | DEBUG | CALL_EVIDENCE: tool=web_search items=2106 ingested=48
+lethe-1  | lethe.loop.apply_ops | DEBUG | CALL_EVIDENCE: tool=web_search items=1697 ingested=40
+lethe-1  | lethe.loop.apply_ops | DEBUG | CALL_EVIDENCE: tool=web_search items=1758 ingested=47
+lethe-1  | lethe.loop.apply_ops | DEBUG | CALL_EVIDENCE: tool=web_search items=3051 ingested=70
+lethe-1  | lethe.loop.apply_ops | DEBUG | CALL_EVIDENCE: tool=web_search items=3585 ingested=66
+lethe-1  | lethe.loop.apply_ops | DEBUG | CALL_EVIDENCE: tool=web_search items=2049 ingested=55
+lethe-1  | lethe.loop.apply_ops | DEBUG | CALLS_INGEST_DONE: ops=6 fail=0 zero_yield=0 unique_calls=6
+lethe-1  | lethe.loop.iterate | INFO | ITER_DONE: iter=1 task=t-72b6 desc='Run discovery for protocol domain: aave.com' duration=984.5s [select=0.4s ctx=0.2s llm=45.6s apply=938.3s] ops=12 parse_err=0 op_fail=0 tok=4588 ga=0.978 nov=0.792 stab_ema=0.000 pressure=0.000 graph=[tasks=7(done=0) evidence=326]
+lethe-1  | lethe.main | INFO | PROGRESS: iter=1/200 [exploring] | convergence=0% pressure=0% budget=0% spent | graph=[tasks=7(done=0) evidence=326] | ops_this_iter=12 errors=0
+lethe-1  | lethe.loop.budget_mgr | DEBUG | BUDGET_CHECK: iter=1 progress=0.150 pressure=0.015 conv=0.294 zy=0
+lethe-1  | lethe.loop.iterate | DEBUG | RANK_RESULT: winner=t-a003(0.0547) runner_up=t-a002(0.0410) n=6
+lethe-1  | lethe.graph.indexes | DEBUG | SIMILAR_GROUPS: n=6 sizes=[48, 48, 56, 40, 69, 70]
+lethe-1  | lethe.graph.indexes | DEBUG | SIMILAR_SYNC: desired=1 upsert=1(new=1) prune=0 delta=1 threshold=0.920
+lethe-1  | lethe.context.expand | DEBUG | PPR: iters=47 nodes=333(emb=333) edges=345 seeds=2 top5=['0.2577', '0.2217', '0.0400', '0.0388', '0.0355']
+lethe-1  | lethe.context.score | DEBUG | SCORING: n=333 ga_w=0.500(eff=0.648) pr_w=0.352 entropy=0.592 p=0.015 top=0.996 mean=0.420
+lethe-1  | lethe.context.knapsack | DEBUG | KNAPSACK_RESERVE: 2 priority nodes (109 tokens)
+lethe-1  | lethe.context.knapsack | DEBUG | KNAPSACK_GREEDY: selected=175 tokens=17217/17222 objective=39.738 beta=0.700 verbosities={'verbatim': 175, 'gist': 0}
+lethe-1  | lethe.context | DEBUG | CTX_COMPOSE: candidates=333 scored=333 packed=175 budget=17222
+lethe-1  | lethe.din.parse_json | DEBUG | JSON_PARSE: ops=2 ref_errors=0 types=['CallOp', 'CallOp']
+lethe-1  | lethe.loop.apply_ops | DEBUG | GRAPH_OPS_DONE: ops=0 fail=0 pending_calls=2 total_attempted=2 pre_emb=0
+lethe-1  | lethe.tools.executor | DEBUG | TOOL_EXEC: tool=web_search task=879b2f9a params={"queries": ["Aave multi-chain deployment complete list all blockchains 2025 2026", "Aave V2 vs V3 differences features comparison", "site:aave.com/docs chains supported networks", "Aave V3 isolated m
+lethe-1  | lethe.tools.executor | DEBUG | TOOL_EXEC: tool=web_search task=879b2f9a params={"queries": ["Aave deployment Ethereum Polygon Arbitrum Optimism Avalanche Base Mantle", "Aave V2 deprecated shutdown which chains", "site:docs.aave.com supported networks"]}
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave multi-chain deployment complete list all blockchains 2025 2026' dim=2560 session_pressure=0.000 time_budget=14399s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave V2 vs V3 differences features comparison' dim=2560 session_pressure=0.000 time_budget=14399s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='site:aave.com/docs chains supported networks' dim=2560 session_pressure=0.000 time_budget=14399s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave V3 isolated markets E-mode features new' dim=2560 session_pressure=0.000 time_budget=14399s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='DefiLlama Aave protocol chains TVL' dim=2560 session_pressure=0.000 time_budget=14399s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave deployment Ethereum Polygon Arbitrum Optimism Avalanche Base Mantle' dim=2560 session_pressure=0.000 time_budget=14399s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave V2 deprecated shutdown which chains' dim=2560 session_pressure=0.000 time_budget=14399s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='site:docs.aave.com supported networks' dim=2560 session_pressure=0.000 time_budget=14399s
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave multi-chain deployment complete list all blockchains 2025 2026' engines=['google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V2 vs V3 differences features comparison' engines=['brave', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='site:aave.com/docs chains supported networks' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_EMPTY: query='site:aave.com/docs chains supported networks' page=1 no results
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: no URLs discovered, returning empty result
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_EMPTY: query='site:aave.com/docs chains supported networks' returned 0 pages
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V3 isolated markets E-mode features new' engines=['google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='DefiLlama Aave protocol chains TVL' engines=['brave', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V2 deprecated shutdown which chains' engines=['duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave deployment Ethereum Polygon Arbitrum Optimism Avalanche Base Mantle' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='site:docs.aave.com supported networks' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_EMPTY: query='site:docs.aave.com supported networks' page=1 no results
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: no URLs discovered, returning empty result
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_EMPTY: query='site:docs.aave.com supported networks' returned 0 pages
+lethe-1  | lethe.search.provider | INFO | SEARCH_BACKOFF_RESET: engines recovered after 2 consecutive failures
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave multi-chain deployment complete list all blockchains 2025 2026 aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave multi-chain deployment complete list all blockchains 2025 2026 en.cryptonom' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave multi-chain deployment complete list all blockchains 2025 2026 theblock.co' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V2 vs V3 differences features comparison blog.wehodl.finance' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V2 vs V3 differences features comparison aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V2 vs V3 differences features comparison medium.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V3 isolated markets E-mode features new aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V3 isolated markets E-mode features new earnifyhub.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V3 isolated markets E-mode features new levex.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='DefiLlama Aave protocol chains TVL defillama.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='DefiLlama Aave protocol chains TVL plisio.net' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='DefiLlama Aave protocol chains TVL datawallet.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V2 deprecated shutdown which chains aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V2 deprecated shutdown which chains aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V2 deprecated shutdown which chains governance.aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave deployment Ethereum Polygon Arbitrum Optimism Avalanche Base Mantle en.wiki' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave deployment Ethereum Polygon Arbitrum Optimism Avalanche Base Mantle aave.or' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave deployment Ethereum Polygon Arbitrum Optimism Avalanche Base Mantle aave.co' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=38 extra_queries=3 total=38 ranked=33 top_ga=0.884
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=20 extra_queries=3 total=20 ranked=15 top_ga=0.906
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://blockworks.co/news/aave-v4-roadmap
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_403: url=https://blockworks.co/news/aave-v4-roadmap
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://www.theblock.co/post/367769/aave-launches-on-aptos-in-first-non-evm-deployment-as-part-of-multichain-strategy
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_403: url=https://www.theblock.co/post/367769/aave-launches-on-aptos-in-first-non-evm-deployment-as-part-of-mu
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.806 psi=0.078 recon=0.205 ig=0.177 b=0.000 p=0.078 w=0.000 fail_ratio=0.67
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.803 psi=0.149 recon=0.168 ig=0.248 b=0.000 p=0.149 w=0.000 fail_ratio=0.50
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.791 psi=0.206 recon=0.153 ig=0.299 b=0.000 p=0.206 w=0.000 fail_ratio=0.40
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=5 score=0.780 psi=0.294 recon=0.142 ig=0.342 b=0.000 p=0.294 w=0.000 fail_ratio=0.29
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=19 extra_queries=3 total=19 ranked=14 top_ga=0.917
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.851 psi=0.079 recon=0.124 ig=0.187 b=0.000 p=0.079 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_NO_RESP: url=https://en.coinotag.com/breakingnews/aave-dao-recalibrates-multi-chain-strategy-shuts-down-zksync-metis-and-soneium-depl
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.863 psi=0.145 recon=0.123 ig=0.159 b=0.000 p=0.145 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_410: url=https://en.coinotag.com/breakingnews/aave-dao-recalibrates-multi-chain-strategy-shuts-down-zksync-me
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=10 ranked=6 top_ga=0.762
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://bitcoinworld.co.in/aave-price-prediction-2026-2030-analysis/
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.860 psi=0.211 recon=0.128 ig=0.158 b=0.000 p=0.211 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://bitcoinworld.co.in/aave-price-prediction-2026-2030-analysis/ chunks=31
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=5 score=0.821 psi=0.261 recon=0.137 ig=0.244 b=0.000 p=0.261 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=28 extra_queries=3 total=28 ranked=24 top_ga=0.886
+lethe-1  | lethe.search.engine | DEBUG | DOMAIN_SKIP: url=https://blockworks.co/news/aave-v4-roadmap domain=blockworks.co fails=1 p=0.22
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=10 score=0.741 psi=0.044 recon=0.184 ig=0.388 b=0.000 p=0.044 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=10 score=0.718 psi=0.227 recon=0.139 ig=0.500 b=0.000 p=0.227 w=0.000 fail_ratio=0.23
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://seekingalpha.com/symbol/AAVE-USD
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://seekingalpha.com/symbol/AAVE-USD chunks=2
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://www.theblock.co/post/261552/aave-pauses-v2-on-ethereum-freezes-certain-assets-on-v3-due-to-reported-issue
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_403: url=https://www.theblock.co/post/261552/aave-pauses-v2-on-ethereum-freezes-certain-assets-on-v3-due-to-r
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://ambcrypto.com/aave-discontinues-stablecoin-trading-on-its-v3-deployment-heres-why/
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_403: url=https://ambcrypto.com/aave-discontinues-stablecoin-trading-on-its-v3-deployment-heres-why/
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.843 psi=0.079 recon=0.138 ig=0.185 b=0.000 p=0.078 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.826 psi=0.138 recon=0.138 ig=0.229 b=0.000 p=0.138 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=15 score=0.706 psi=0.229 recon=0.143 ig=0.522 b=0.000 p=0.229 w=0.000 fail_ratio=0.17
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=37 extra_queries=3 total=36 ranked=32 top_ga=0.904
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.805 psi=0.165 recon=0.152 ig=0.261 b=0.000 p=0.165 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://ethereum.stackexchange.com/questions/tagged/aave
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=5 score=0.767 psi=0.155 recon=0.154 ig=0.357 b=0.000 p=0.154 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://ethereum.stackexchange.com/questions/tagged/aave chunks=22
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://dappradar.com/blog/aave-v3-wants-to-take-defi-mainstream
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://dappradar.com/blog/aave-v3-wants-to-take-defi-mainstream chunks=23
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=10 score=0.729 psi=0.171 recon=0.159 ig=0.444 b=0.000 p=0.171 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=14 duration=54.1s exit=pool_drained fetch=[attempted=14 ok=14 fail=0 cancelled=0] recon=0.191 top5_ga=['0.88', '0.88', '0.88', '0.86', '0.84'] top5_nov=['0.02', '0.33', '1.00', '0.09', '0.49'] ig_ema=0.532
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave V2 vs V3 differences features comparison' -> 14 pages, top_ga=0.88 (new evidence gathered)
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.854 psi=0.079 recon=0.118 ig=0.187 b=0.000 p=0.079 w=0.000 fail_ratio=0.67
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.737 psi=0.077 recon=0.332 ig=0.160 b=0.000 p=0.076 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=1 duration=60.9s exit=pool_drained fetch=[attempted=1 ok=1 fail=0 cancelled=0] recon=0.332 top5_ga=['0.67'] top5_nov=['1.00'] ig_ema=0.160
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave deployment Ethereum Polygon Arbitrum Optimism Avalanche Base Mantle' -> 1 pages, top_ga=0.67 (new evidence gathered)
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.791 psi=0.050 recon=0.187 ig=0.262 b=0.000 p=0.050 w=0.000 fail_ratio=0.50
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.794 psi=0.084 recon=0.164 ig=0.285 b=0.000 p=0.084 w=0.000 fail_ratio=0.40
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=5 score=0.772 psi=0.136 recon=0.155 ig=0.347 b=0.000 p=0.136 w=0.000 fail_ratio=0.29
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=20 score=0.667 psi=0.393 recon=0.150 ig=0.612 b=0.000 p=0.392 w=0.000 fail_ratio=0.13
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://seekingalpha.com/symbol/AAVE-USD
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://seekingalpha.com/symbol/AAVE-USD chunks=2
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=10 score=0.696 psi=0.048 recon=0.156 ig=0.532 b=0.000 p=0.048 w=0.000 fail_ratio=0.17
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_NO_RESP: url=https://cryptonews.net/news/defi/31628906/
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=14 duration=67.1s exit=pool_drained fetch=[attempted=14 ok=14 fail=0 cancelled=0] recon=0.165 top5_ga=['0.89', '0.86', '0.86', '0.86', '0.86'] top5_nov=['0.34', '1.00', '0.26', '0.17', '0.38'] ig_ema=0.486
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='DefiLlama Aave protocol chains TVL' -> 14 pages, top_ga=0.89 (new evidence gathered)
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://cryptonews.net/news/defi/31628906/ chunks=7
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.858 psi=0.079 recon=0.110 ig=0.188 b=0.000 p=0.079 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.861 psi=0.151 recon=0.113 ig=0.177 b=0.000 p=0.151 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.859 psi=0.217 recon=0.115 ig=0.179 b=0.000 p=0.217 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=5 score=0.857 psi=0.334 recon=0.119 ig=0.179 b=0.000 p=0.334 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=10 score=0.753 psi=0.080 recon=0.132 ig=0.419 b=0.000 p=0.080 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=15 score=0.632 psi=0.042 recon=0.169 ig=0.675 b=0.000 p=0.042 w=0.000 fail_ratio=0.12
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=25 score=0.711 psi=0.327 recon=0.155 ig=0.492 b=0.000 p=0.327 w=0.000 fail_ratio=0.11
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_NO_RESP: url=https://raw.githubusercontent.com/aave/aave-v3-core/master/techpaper/Aave_V3_Technical_Paper.pdf
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_NO_RESP: url=https://deepwiki.com/aave-dao/aave-v3-origin/8.5-v3.7:-isolated-emodes-and-protocol-cleanup
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://deepwiki.com/aave-dao/aave-v3-origin/8.5-v3.7:-isolated-emodes-and-protocol-cleanup chunks=35
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=17 duration=81.9s exit=pool_drained fetch=[attempted=19 ok=17 fail=2 cancelled=0] recon=0.177 top5_ga=['0.88', '0.88', '0.86', '0.86', '0.86'] top5_nov=['1.00', '0.24', '0.71', '0.42', '0.36'] ig_ema=0.680
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave V2 deprecated shutdown which chains' -> 17 pages, top_ga=0.88 (new evidence gathered)
+lethe-1  | lethe.tools.executor | INFO | TOOL_RESULT: tool=web_search queries=3 fresh=3 cached=0 evidence=428
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=15 score=0.687 psi=0.034 recon=0.133 ig=0.586 b=0.000 p=0.034 w=0.000 fail_ratio=0.06
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://seekingalpha.com/symbol/AAVE-USD
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=20 score=0.638 psi=0.033 recon=0.138 ig=0.703 b=0.000 p=0.033 w=0.000 fail_ratio=0.05
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://seekingalpha.com/symbol/AAVE-USD chunks=2
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=25 score=0.638 psi=0.422 recon=0.144 ig=0.693 b=0.000 p=0.421 w=0.000 fail_ratio=0.04
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=30 score=0.618 psi=0.508 recon=0.159 ig=0.725 b=0.000 p=0.505 w=0.006 fail_ratio=0.03
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=30 duration=91.8s exit=pool_drained fetch=[attempted=31 ok=30 fail=1 cancelled=0] recon=0.159 top5_ga=['0.91', '0.90', '0.89', '0.88', '0.88'] top5_nov=['0.39', '0.60', '1.00', '0.07', '0.11'] ig_ema=0.725
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave V3 isolated markets E-mode features new' -> 30 pages, top_ga=0.91 (new evidence gathered)
+lethe-1  | lethe.drivers.browser | WARNING | RENDER_GLOBAL_TIMEOUT: url=https://en.cryptonomist.ch/2025/12/02/aave-v3-multichain-update/ timeout_ms=90000
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_503: url=https://en.cryptonomist.ch/2025/12/02/aave-v3-multichain-update/
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=25 duration=168.8s exit=pool_drained fetch=[attempted=29 ok=25 fail=4 cancelled=0] recon=0.155 top5_ga=['0.89', '0.88', '0.88', '0.87', '0.87'] top5_nov=['0.54', '0.31', '0.35', '0.66', '0.38'] ig_ema=0.492
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave multi-chain deployment complete list all blockchains 2025 2026' -> 25 pages, top_ga=0.89 (new evidence gathered)
+lethe-1  | lethe.tools.executor | INFO | TOOL_RESULT: tool=web_search queries=5 fresh=5 cached=0 evidence=2401
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=1/9 items=256/2182
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=2/9 items=512/2182
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=3/9 items=768/2182
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=4/9 items=1024/2182
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=5/9 items=1280/2182
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=6/9 items=1536/2182
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=7/9 items=1792/2182
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=8/9 items=2048/2182
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=9/9 items=2182/2182
+lethe-1  | lethe.loop.apply_ops | INFO | EV_DEDUP_EMBED: n=2182 duration=58.5s rate=37.3/s
+lethe-1  | lethe.loop.apply_ops | DEBUG | CALL_EVIDENCE: tool=web_search items=2401 ingested=65
+lethe-1  | lethe.loop.apply_ops | DEBUG | CALL_EVIDENCE: tool=web_search items=428 ingested=12
+lethe-1  | lethe.loop.apply_ops | DEBUG | CALLS_INGEST_DONE: ops=2 fail=0 zero_yield=0 unique_calls=2
+lethe-1  | lethe.loop.iterate | INFO | ITER_DONE: iter=2 task=t-a003 desc='Multi-chain deployment: which chains Aave is deployed on, V2' duration=304.4s [select=0.9s ctx=7.3s llm=65.6s apply=230.6s] ops=2 parse_err=0 op_fail=0 tok=18611 ga=0.850 nov=0.766 stab_ema=0.442 pressure=0.015 graph=[tasks=7(done=0) evidence=403]
+lethe-1  | lethe.main | INFO | PROGRESS: iter=2/200 [exploring] | convergence=29% pressure=2% budget=15% spent | graph=[tasks=7(done=0) evidence=403] | ops_this_iter=2 errors=0
+lethe-1  | lethe.loop.budget_mgr | DEBUG | BUDGET_CHECK: iter=2 progress=0.244 pressure=0.031 conv=0.564 zy=0
+lethe-1  | lethe.loop.iterate | DEBUG | RANK_RESULT: winner=t-a002(0.0347) runner_up=t-a004(0.0345) n=6
+lethe-1  | lethe.graph.indexes | DEBUG | SIMILAR_GROUPS: n=6 sizes=[126, 48, 56, 40, 69, 70]
+lethe-1  | lethe.graph.indexes | DEBUG | SIMILAR_SYNC: desired=1 upsert=1(new=0) prune=0 delta=0 threshold=0.920
+lethe-1  | lethe.context.expand | DEBUG | PPR: iters=47 nodes=410(emb=410) edges=423 seeds=2 top5=['0.2614', '0.2160', '0.0406', '0.0393', '0.0360']
+lethe-1  | lethe.context.score | DEBUG | SCORING: n=410 ga_w=0.500(eff=0.643) pr_w=0.357 entropy=0.572 p=0.031 top=0.996 mean=0.424
+lethe-1  | lethe.context.knapsack | DEBUG | KNAPSACK_RESERVE: 2 priority nodes (108 tokens)
+lethe-1  | lethe.context.knapsack | DEBUG | KNAPSACK_GREEDY: selected=185 tokens=17191/17222 objective=42.079 beta=0.700 verbosities={'verbatim': 184, 'gist': 1}
+lethe-1  | lethe.context | DEBUG | CTX_COMPOSE: candidates=410 scored=410 packed=185 budget=17222
+lethe-1  | lethe.llm.client | WARNING | JSON_TRUNCATION_RECOVERY: closed 1 braces, 0 brackets — response was incomplete
+lethe-1  | lethe.llm.client | WARNING | STRUCTURED_PARSE_FAIL: n_diags=1 n_ops=0 first=Invalid JSON syntax — check for missing commas, brackets, or quotes.
+lethe-1  | lethe.llm.client | DEBUG | STRUCTURED_REPAIR: attempt=1/2 delay=1.2s
+lethe-1  | lethe.din.parse_json | DEBUG | JSON_PARSE: ops=2 ref_errors=0 types=['CallOp', 'CallOp']
+lethe-1  | lethe.llm.client | INFO | STRUCTURED_REPAIR: recovered 2 ops on attempt 1
+lethe-1  | lethe.loop.iterate | INFO | STEP4_REPAIRED: recovered after 2 attempts
+lethe-1  | lethe.loop.apply_ops | DEBUG | GRAPH_OPS_DONE: ops=0 fail=0 pending_calls=2 total_attempted=2 pre_emb=0
+lethe-1  | lethe.tools.executor | DEBUG | TOOL_EXEC: tool=web_search task=dfbfe977 params={"queries": ["AAVE token total supply 16 million distribution breakdown", "AAVE token buy and burn mechanism migration MKR governance", "AAVE Safety Module staking rewards APR revenue share", "AAVE to
+lethe-1  | lethe.tools.executor | DEBUG | TOOL_EXEC: tool=web_search task=dfbfe977 params={"queries": ["site:aave.com docs AAVE token utility governance safety module", "AAVE tokenomics detailed analysis supply inflation deflation", "Aave protocol revenue Safety Module stakers distribution
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='AAVE token total supply 16 million distribution breakdown' dim=2560 session_pressure=0.015 time_budget=13415s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='AAVE token buy and burn mechanism migration MKR governance' dim=2560 session_pressure=0.015 time_budget=13415s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='AAVE Safety Module staking rewards APR revenue share' dim=2560 session_pressure=0.015 time_budget=13415s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='AAVE token vesting schedule team investors airdrop' dim=2560 session_pressure=0.015 time_budget=13415s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='site:aave.com docs AAVE token utility governance safety module' dim=2560 session_pressure=0.015 time_budget=13415s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='AAVE tokenomics detailed analysis supply inflation deflation' dim=2560 session_pressure=0.015 time_budget=13415s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave protocol revenue Safety Module stakers distribution 2024 2025' dim=2560 session_pressure=0.015 time_budget=13415s
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='AAVE token buy and burn mechanism migration MKR governance' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='AAVE token total supply 16 million distribution breakdown' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='AAVE Safety Module staking rewards APR revenue share' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='AAVE token vesting schedule team investors airdrop' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='site:aave.com docs AAVE token utility governance safety module' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_EMPTY: query='site:aave.com docs AAVE token utility governance safety module' page=1 no results
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: no URLs discovered, returning empty result
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_EMPTY: query='site:aave.com docs AAVE token utility governance safety module' returned 0 pages
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave protocol revenue Safety Module stakers distribution 2024 2025' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | INFO | SEARCH_BACKOFF_RESET: engines recovered after 1 consecutive failures
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='AAVE tokenomics detailed analysis supply inflation deflation' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='AAVE token buy and burn mechanism migration MKR governance en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='AAVE token buy and burn mechanism migration MKR governance aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='AAVE token buy and burn mechanism migration MKR governance aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='AAVE token total supply 16 million distribution breakdown en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='AAVE token total supply 16 million distribution breakdown aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='AAVE token total supply 16 million distribution breakdown aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='AAVE Safety Module staking rewards APR revenue share en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='AAVE Safety Module staking rewards APR revenue share aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='AAVE Safety Module staking rewards APR revenue share aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='AAVE token vesting schedule team investors airdrop aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='AAVE token vesting schedule team investors airdrop en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='AAVE token vesting schedule team investors airdrop aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave protocol revenue Safety Module stakers distribution 2024 2025 aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave protocol revenue Safety Module stakers distribution 2024 2025 aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave protocol revenue Safety Module stakers distribution 2024 2025 en.wikipedia.' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=10 ranked=7 top_ga=0.769
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://seekingalpha.com/symbol/AAVE-USD
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='AAVE tokenomics detailed analysis supply inflation deflation en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://seekingalpha.com/symbol/AAVE-USD chunks=2
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.764 psi=0.082 recon=0.282 ig=0.167 b=0.005 p=0.077 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='AAVE tokenomics detailed analysis supply inflation deflation aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='AAVE tokenomics detailed analysis supply inflation deflation aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.762 psi=0.152 recon=0.238 ig=0.247 b=0.005 p=0.148 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.755 psi=0.214 recon=0.233 ig=0.269 b=0.005 p=0.210 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=5 score=0.767 psi=0.315 recon=0.227 ig=0.245 b=0.005 p=0.312 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=10 ranked=7 top_ga=0.781
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://seekingalpha.com/symbol/AAVE-USD
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=10 ranked=7 top_ga=0.748
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=0 duration=21.2s exit=urls_exhausted fetch=[attempted=0 ok=0 fail=0 cancelled=0] recon=1.000 top5_ga=[] top5_nov=[] ig_ema=0.000
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_EMPTY: query='AAVE token vesting schedule team investors airdrop' returned 0 pages
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://seekingalpha.com/symbol/AAVE-USD chunks=2
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.771 psi=0.082 recon=0.268 ig=0.169 b=0.005 p=0.077 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.772 psi=0.153 recon=0.230 ig=0.233 b=0.005 p=0.148 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.796 psi=0.190 recon=0.218 ig=0.189 b=0.005 p=0.186 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=10 ranked=7 top_ga=0.786
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=5 score=0.768 psi=0.298 recon=0.209 ig=0.270 b=0.005 p=0.294 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=11 ranked=8 top_ga=0.820
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=6 duration=25.7s exit=pool_drained fetch=[attempted=6 ok=6 fail=0 cancelled=0] recon=0.226 top5_ga=['0.81', '0.81', '0.81', '0.80', '0.73'] top5_nov=['0.31', '0.35', '0.01', '0.24', '1.00'] ig_ema=0.372
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='AAVE Safety Module staking rewards APR revenue share' -> 6 pages, top_ga=0.81 (new evidence gathered)
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://seekingalpha.com/symbol/AAVE-USD
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=10 ranked=7 top_ga=0.801
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://seekingalpha.com/symbol/AAVE-USD chunks=2
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.768 psi=0.082 recon=0.274 ig=0.168 b=0.005 p=0.077 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.773 psi=0.152 recon=0.228 ig=0.235 b=0.005 p=0.147 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.800 psi=0.178 recon=0.212 ig=0.191 b=0.005 p=0.173 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=4 duration=27.3s exit=pool_drained fetch=[attempted=4 ok=4 fail=0 cancelled=0] recon=0.208 top5_ga=['0.82', '0.82', '0.80', '0.73'] top5_nov=['0.01', '0.36', '0.25', '1.00'] ig_ema=0.230
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave protocol revenue Safety Module stakers distribution 2024 2025' -> 4 pages, top_ga=0.82 (new evidence gathered)
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.823 psi=0.083 recon=0.174 ig=0.181 b=0.005 p=0.078 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.819 psi=0.153 recon=0.159 ig=0.216 b=0.005 p=0.149 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=2 duration=30.7s exit=pool_drained fetch=[attempted=2 ok=2 fail=0 cancelled=0] recon=0.159 top5_ga=['0.86', '0.83'] top5_nov=['0.22', '1.00'] ig_ema=0.216
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='AAVE token total supply 16 million distribution breakdown' -> 2 pages, top_ga=0.86 (new evidence gathered)
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.763 psi=0.082 recon=0.284 ig=0.167 b=0.005 p=0.077 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=1 duration=31.7s exit=pool_drained fetch=[attempted=1 ok=1 fail=0 cancelled=0] recon=0.284 top5_ga=['0.72'] top5_nov=['1.00'] ig_ema=0.167
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='AAVE tokenomics detailed analysis supply inflation deflation' -> 1 pages, top_ga=0.72 (new evidence gathered)
+lethe-1  | lethe.tools.executor | INFO | TOOL_RESULT: tool=web_search queries=3 fresh=3 cached=0 evidence=114
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_NO_RESP: url=https://aave-eth-v3.org/
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_FAIL: url=https://aave-eth-v3.org/ ConnectError([Errno -2] Name or service not known)
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=6 duration=89.1s exit=pool_drained fetch=[attempted=7 ok=6 fail=1 cancelled=0] recon=0.243 top5_ga=['0.81', '0.78', '0.78', '0.78', '0.72'] top5_nov=['0.44', '0.25', '0.03', '0.23', '1.00'] ig_ema=0.351
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='AAVE token buy and burn mechanism migration MKR governance' -> 6 pages, top_ga=0.81 (new evidence gathered)
+lethe-1  | lethe.tools.executor | INFO | TOOL_RESULT: tool=web_search queries=4 fresh=4 cached=0 evidence=307
+lethe-1  | lethe.loop.apply_ops | INFO | EV_DEDUP_EMBED: n=148 duration=4.9s rate=30.2/s
+lethe-1  | lethe.loop.apply_ops | DEBUG | CALL_EVIDENCE: tool=web_search items=307 ingested=5
+lethe-1  | lethe.loop.apply_ops | DEBUG | CALL_EVIDENCE: tool=web_search items=114 ingested=1
+lethe-1  | lethe.loop.apply_ops | DEBUG | CALLS_INGEST_DONE: ops=2 fail=0 zero_yield=0 unique_calls=2
+lethe-1  | lethe.loop.iterate | INFO | ITER_DONE: iter=3 task=t-a002 desc='Tokenomics: AAVE token utility, supply, distribution, stakin' duration=186.2s [select=0.6s ctx=0.8s llm=89.8s apply=95.1s] ops=2 parse_err=0 op_fail=0 tok=19189 ga=0.833 nov=0.766 stab_ema=0.780 pressure=0.031 graph=[tasks=7(done=0) evidence=409]
+lethe-1  | lethe.main | INFO | PROGRESS: iter=3/200 [converging] | convergence=56% pressure=3% budget=24% spent | graph=[tasks=7(done=0) evidence=409] | ops_this_iter=2 errors=0
+lethe-1  | lethe.loop.budget_mgr | DEBUG | BUDGET_CHECK: iter=3 progress=0.317 pressure=0.048 conv=0.796 zy=0
+lethe-1  | lethe.loop.iterate | DEBUG | RANK_RESULT: winner=t-a004(0.0344) runner_up=t-a005(0.0291) n=6
+lethe-1  | lethe.graph.indexes | DEBUG | SIMILAR_GROUPS: n=6 sizes=[126, 48, 56, 46, 69, 70]
+lethe-1  | lethe.graph.indexes | DEBUG | SIMILAR_SYNC: desired=2 upsert=2(new=1) prune=0 delta=1 threshold=0.920
+lethe-1  | lethe.context.expand | DEBUG | PPR: iters=55 nodes=416(emb=416) edges=431 seeds=2 top5=['0.2539', '0.2253', '0.0382', '0.0350', '0.0350']
+lethe-1  | lethe.context.score | DEBUG | SCORING: n=416 ga_w=0.500(eff=0.648) pr_w=0.352 entropy=0.587 p=0.048 top=0.996 mean=0.427
+lethe-1  | lethe.context.knapsack | DEBUG | KNAPSACK_RESERVE: 2 priority nodes (98 tokens)
+lethe-1  | lethe.context.knapsack | DEBUG | KNAPSACK_GREEDY: selected=186 tokens=17212/17222 objective=42.633 beta=0.700 verbosities={'verbatim': 185, 'gist': 1}
+lethe-1  | lethe.context | DEBUG | CTX_COMPOSE: candidates=416 scored=416 packed=186 budget=17222
+lethe-1  | lethe.llm.client | WARNING | JSON_TRUNCATION_RECOVERY: closed 1 braces, 0 brackets — response was incomplete
+lethe-1  | lethe.llm.client | WARNING | STRUCTURED_PARSE_FAIL: n_diags=1 n_ops=0 first=Invalid JSON syntax — check for missing commas, brackets, or quotes.
+lethe-1  | lethe.llm.client | DEBUG | STRUCTURED_REPAIR: attempt=1/2 delay=1.1s
+lethe-1  | lethe.din.parse_json | DEBUG | JSON_PARSE: ops=3 ref_errors=0 types=['CallOp', 'CallOp', 'ContinueOp']
+lethe-1  | lethe.llm.client | INFO | STRUCTURED_REPAIR: recovered 3 ops on attempt 1
+lethe-1  | lethe.loop.iterate | INFO | STEP4_REPAIRED: recovered after 2 attempts
+lethe-1  | lethe.loop.apply_ops | DEBUG | GRAPH_OPS_DONE: ops=0 fail=0 pending_calls=2 total_attempted=3 pre_emb=0
+lethe-1  | lethe.tools.executor | DEBUG | TOOL_EXEC: tool=web_search task=4670bca4 params={"queries": ["Aave security audits OpenZeppelin Trail of Bits list all auditors", "Aave bug bounty Immunefi rewards history payouts", "Aave exploit hack incident history 2021 2022 2023 2024 2025", "Aa
+lethe-1  | lethe.tools.executor | DEBUG | TOOL_EXEC: tool=web_search task=4670bca4 params={"queries": ["Aave flash loan attack history exploits timeline", "Aave protocol security vulnerabilities CVE disclosed patches", "Aave Safety Module stakers balance protection $1M"]}
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave security audits OpenZeppelin Trail of Bits list all auditors' dim=2560 session_pressure=0.031 time_budget=13110s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave bug bounty Immunefi rewards history payouts' dim=2560 session_pressure=0.031 time_budget=13110s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave exploit hack incident history 2021 2022 2023 2024 2025' dim=2560 session_pressure=0.031 time_budget=13110s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave Safety Module design staking rewards backstop mechanism' dim=2560 session_pressure=0.031 time_budget=13110s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave flash loan attack history exploits timeline' dim=2560 session_pressure=0.031 time_budget=13110s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave protocol security vulnerabilities CVE disclosed patches' dim=2560 session_pressure=0.031 time_budget=13110s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave Safety Module stakers balance protection $1M' dim=2560 session_pressure=0.031 time_budget=13110s
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave security audits OpenZeppelin Trail of Bits list all auditors' engines=['duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave bug bounty Immunefi rewards history payouts' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave exploit hack incident history 2021 2022 2023 2024 2025' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave Safety Module design staking rewards backstop mechanism' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave flash loan attack history exploits timeline' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave protocol security vulnerabilities CVE disclosed patches' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave Safety Module stakers balance protection $1M' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave security audits OpenZeppelin Trail of Bits list all auditors docs.openzeppe' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave security audits OpenZeppelin Trail of Bits list all auditors aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave security audits OpenZeppelin Trail of Bits list all auditors aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave bug bounty Immunefi rewards history payouts en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave bug bounty Immunefi rewards history payouts aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave bug bounty Immunefi rewards history payouts aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave exploit hack incident history 2021 2022 2023 2024 2025 aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave exploit hack incident history 2021 2022 2023 2024 2025 aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave exploit hack incident history 2021 2022 2023 2024 2025 en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave Safety Module design staking rewards backstop mechanism en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave Safety Module design staking rewards backstop mechanism aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave Safety Module design staking rewards backstop mechanism aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave flash loan attack history exploits timeline aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave flash loan attack history exploits timeline en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave flash loan attack history exploits timeline aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave protocol security vulnerabilities CVE disclosed patches en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave protocol security vulnerabilities CVE disclosed patches aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave protocol security vulnerabilities CVE disclosed patches aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=29 extra_queries=3 total=29 ranked=26 top_ga=0.902
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave Safety Module stakers balance protection $1M en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://www.theblock.co/post/392410/aave-labs-outlines-layered-security-plan-for-v4-after-1-5-million-audit-program
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_HTTP_403: url=https://www.theblock.co/post/392410/aave-labs-outlines-layered-security-plan-for-v4-after-1-5-millio
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave Safety Module stakers balance protection $1M aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave Safety Module stakers balance protection $1M aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=10 ranked=7 top_ga=0.768
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.868 psi=0.088 recon=0.094 ig=0.190 b=0.010 p=0.079 w=0.000 fail_ratio=0.50
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://aave.com/
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://aave.com/ chunks=14
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.859 psi=0.156 recon=0.107 ig=0.193 b=0.010 p=0.148 w=0.000 fail_ratio=0.33
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://seekingalpha.com/symbol/AAVE-USD
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://seekingalpha.com/symbol/AAVE-USD chunks=2
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=10 ranked=7 top_ga=0.818
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=0 duration=24.0s exit=urls_exhausted fetch=[attempted=0 ok=0 fail=0 cancelled=0] recon=1.000 top5_ga=[] top5_nov=[] ig_ema=0.000
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_EMPTY: query='Aave exploit hack incident history 2021 2022 2023 2024 2025' returned 0 pages
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.842 psi=0.200 recon=0.114 ig=0.225 b=0.010 p=0.192 w=0.000 fail_ratio=0.25
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=5 score=0.800 psi=0.159 recon=0.128 ig=0.311 b=0.010 p=0.150 w=0.000 fail_ratio=0.17
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://www.getastra.com/blog/security-audit/blockchain-auditing-companies/
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://www.getastra.com/blog/security-audit/blockchain-auditing-companies/ chunks=92
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.799 psi=0.087 recon=0.218 ig=0.175 b=0.010 p=0.078 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=10 ranked=7 top_ga=0.779
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=10 score=0.729 psi=0.097 recon=0.155 ig=0.455 b=0.010 p=0.088 w=0.000 fail_ratio=0.09
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.759 psi=0.105 recon=0.245 ig=0.238 b=0.010 p=0.096 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=10 ranked=7 top_ga=0.808
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.752 psi=0.143 recon=0.243 ig=0.257 b=0.010 p=0.134 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=10 ranked=7 top_ga=0.828
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=5 score=0.758 psi=0.250 recon=0.226 ig=0.268 b=0.010 p=0.242 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=15 score=0.668 psi=0.080 recon=0.156 ig=0.605 b=0.010 p=0.070 w=0.000 fail_ratio=0.06
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=10 ranked=7 top_ga=0.788
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.819 psi=0.087 recon=0.182 ig=0.180 b=0.010 p=0.078 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=1 duration=37.6s exit=pool_drained fetch=[attempted=1 ok=1 fail=0 cancelled=0] recon=0.182 top5_ga=['0.82'] top5_nov=['1.00'] ig_ema=0.180
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave Safety Module design staking rewards backstop mechanism' -> 1 pages, top_ga=0.82 (new evidence gathered)
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.729 psi=0.086 recon=0.346 ig=0.158 b=0.010 p=0.076 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=1 duration=38.2s exit=pool_drained fetch=[attempted=1 ok=1 fail=0 cancelled=0] recon=0.346 top5_ga=['0.65'] top5_nov=['1.00'] ig_ema=0.158
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave flash loan attack history exploits timeline' -> 1 pages, top_ga=0.65 (new evidence gathered)
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=18 duration=38.2s exit=pool_drained fetch=[attempted=19 ok=18 fail=1 cancelled=0] recon=0.156 top5_ga=['0.91', '0.88', '0.87', '0.87', '0.87'] top5_nov=['1.00', '0.12', '0.12', '0.22', '0.20'] ig_ema=0.598
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave security audits OpenZeppelin Trail of Bits list all auditors' -> 18 pages, top_ga=0.91 (new evidence gathered)
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.805 psi=0.087 recon=0.206 ig=0.177 b=0.010 p=0.078 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.792 psi=0.151 recon=0.215 ig=0.198 b=0.010 p=0.142 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=2 duration=38.9s exit=pool_drained fetch=[attempted=2 ok=2 fail=0 cancelled=0] recon=0.215 top5_ga=['0.79', '0.78'] top5_nov=['1.00', '0.17'] ig_ema=0.198
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave protocol security vulnerabilities CVE disclosed patches' -> 2 pages, top_ga=0.79 (new evidence gathered)
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.831 psi=0.088 recon=0.161 ig=0.183 b=0.010 p=0.078 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.754 psi=0.039 recon=0.253 ig=0.270 b=0.010 p=0.029 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=2 duration=41.9s exit=pool_drained fetch=[attempted=2 ok=2 fail=0 cancelled=0] recon=0.253 top5_ga=['0.84', '0.65'] top5_nov=['1.00', '0.59'] ig_ema=0.270
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave Safety Module stakers balance protection $1M' -> 2 pages, top_ga=0.84 (new evidence gathered)
+lethe-1  | lethe.tools.executor | INFO | TOOL_RESULT: tool=web_search queries=3 fresh=3 cached=0 evidence=111
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_NO_RESP: url=https://aave-eth-v3.org/
+lethe-1  | lethe.search.fetch | DEBUG | CLEARNET_FAIL: url=https://aave-eth-v3.org/ ConnectError([Errno -2] Name or service not known)
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=6 duration=72.8s exit=pool_drained fetch=[attempted=7 ok=6 fail=1 cancelled=0] recon=0.247 top5_ga=['0.81', '0.78', '0.78', '0.76', '0.73'] top5_nov=['0.32', '0.04', '1.00', '0.21', '0.37'] ig_ema=0.365
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave bug bounty Immunefi rewards history payouts' -> 6 pages, top_ga=0.81 (new evidence gathered)
+lethe-1  | lethe.tools.executor | INFO | TOOL_RESULT: tool=web_search queries=4 fresh=4 cached=0 evidence=852
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=1/4 items=256/810
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=2/4 items=512/810
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=3/4 items=768/810
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=4/4 items=810/810
+lethe-1  | lethe.loop.apply_ops | INFO | EV_DEDUP_EMBED: n=810 duration=18.0s rate=45.0/s
+lethe-1  | lethe.loop.apply_ops | DEBUG | CALL_EVIDENCE: tool=web_search items=852 ingested=22
+lethe-1  | lethe.loop.apply_ops | DEBUG | CALL_EVIDENCE: tool=web_search items=111 ingested=0
+lethe-1  | lethe.loop.apply_ops | DEBUG | CALLS_INGEST_DONE: ops=1 fail=0 zero_yield=1 unique_calls=2
+lethe-1  | lethe.loop.iterate | INFO | ITER_DONE: iter=4 task=t-a004 desc='Security: audits, bug bounties, past incidents, safety modul' duration=182.6s [select=0.6s ctx=0.9s llm=88.7s apply=92.5s] ops=1 parse_err=0 op_fail=0 tok=19221 ga=0.851 nov=0.768 stab_ema=0.926 pressure=0.048 graph=[tasks=7(done=0) evidence=431]
+lethe-1  | lethe.main | INFO | PROGRESS: iter=4/200 [converging] | convergence=80% pressure=5% budget=32% spent | graph=[tasks=7(done=0) evidence=431] | ops_this_iter=1 errors=0
+lethe-1  | lethe.loop.budget_mgr | DEBUG | BUDGET_CHECK: iter=4 progress=0.355 pressure=0.059 conv=0.904 zy=1
+lethe-1  | lethe.loop.iterate | DEBUG | RANK_RESULT: winner=t-a005(0.0280) runner_up=t-a006(0.0264) n=6
+lethe-1  | lethe.graph.indexes | DEBUG | SIMILAR_GROUPS: n=6 sizes=[126, 48, 56, 46, 69, 93]
+lethe-1  | lethe.graph.indexes | DEBUG | SIMILAR_SYNC: desired=2 upsert=2(new=0) prune=0 delta=0 threshold=0.920
+lethe-1  | lethe.context.expand | DEBUG | PPR: iters=55 nodes=438(emb=438) edges=454 seeds=2 top5=['0.2583', '0.2144', '0.0401', '0.0389', '0.0356']
+lethe-1  | lethe.context.score | DEBUG | SCORING: n=438 ga_w=0.500(eff=0.648) pr_w=0.352 entropy=0.585 p=0.059 top=0.996 mean=0.427
+lethe-1  | lethe.context.knapsack | DEBUG | KNAPSACK_RESERVE: 2 priority nodes (112 tokens)
+lethe-1  | lethe.context.knapsack | DEBUG | KNAPSACK_GREEDY: selected=188 tokens=17177/17222 objective=43.202 beta=0.700 verbosities={'verbatim': 187, 'gist': 1}
+lethe-1  | lethe.context | DEBUG | CTX_COMPOSE: candidates=438 scored=438 packed=188 budget=17222
+lethe-1  | lethe.din.parse_json | DEBUG | JSON_PARSE: ops=3 ref_errors=0 types=['CallOp', 'CallOp', 'ComposeOp']
+lethe-1  | lethe.loop.apply_ops | DEBUG | GRAPH_OPS_DONE: ops=1 fail=0 pending_calls=2 total_attempted=3 pre_emb=1
+lethe-1  | lethe.tools.executor | DEBUG | TOOL_EXEC: tool=web_search task=9ae645e3 params={"queries": ["site:governance.aave.com Aave Governance V3 voting mechanism timelock", "Aave DAO governance structure proposal submission requirements AIP", "Aave governance timelock delay execution on
+lethe-1  | lethe.tools.executor | DEBUG | TOOL_EXEC: tool=web_search task=4670bca4 params={"queries": ["Aave security audits Trail of Bits OpenZeppelin ABDK Certora list", "Aave bug bounty Immunefi rewards history payouts", "Aave protocol exploits incidents hacks 2023 2024 2025 2026"]}
+lethe-1  | lethe.tools.executor | DEBUG | QUERY_DEDUP: reusing prior result for task=4670bca4
+lethe-1  | lethe.tools.executor | DEBUG | QUERY_DEDUP: reusing prior result for task=4670bca4
+lethe-1  | lethe.tools.executor | DEBUG | QUERY_DEDUP: reusing prior result for task=4670bca4
+lethe-1  | lethe.tools.executor | INFO | TOOL_RESULT: tool=web_search queries=3 fresh=0 cached=3 evidence=838
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='site:governance.aave.com Aave Governance V3 voting mechanism timelock' dim=2560 session_pressure=0.048 time_budget=12924s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave DAO governance structure proposal submission requirements AIP' dim=2560 session_pressure=0.048 time_budget=12924s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave governance timelock delay execution on-chain' dim=2560 session_pressure=0.048 time_budget=12924s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave Safety Module staking governance rewards 2025 2026' dim=2560 session_pressure=0.048 time_budget=12924s
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='site:governance.aave.com Aave Governance V3 voting mechanism timelock' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_EMPTY: query='site:governance.aave.com Aave Governance V3 voting mechanism timelock' page=1 no results
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: no URLs discovered, returning empty result
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_EMPTY: query='site:governance.aave.com Aave Governance V3 voting mechanism timelock' returned 0 pages
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave DAO governance structure proposal submission requirements AIP' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave governance timelock delay execution on-chain' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | INFO | SEARCH_BACKOFF_RESET: engines recovered after 1 consecutive failures
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave Safety Module staking governance rewards 2025 2026' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave DAO governance structure proposal submission requirements AIP aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave DAO governance structure proposal submission requirements AIP aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave DAO governance structure proposal submission requirements AIP en.wikipedia.' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave governance timelock delay execution on-chain en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave governance timelock delay execution on-chain aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave governance timelock delay execution on-chain aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=10 ranked=6 top_ga=0.750
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://seekingalpha.com/symbol/AAVE-USD
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave Safety Module staking governance rewards 2025 2026 aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://seekingalpha.com/symbol/AAVE-USD chunks=2
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.762 psi=0.092 recon=0.285 ig=0.167 b=0.016 p=0.077 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave Safety Module staking governance rewards 2025 2026 aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave Safety Module staking governance rewards 2025 2026 en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.762 psi=0.161 recon=0.247 ig=0.232 b=0.016 p=0.148 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.786 psi=0.198 recon=0.234 ig=0.188 b=0.016 p=0.185 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=10 ranked=6 top_ga=0.763
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=5 score=0.726 psi=0.219 recon=0.244 ig=0.331 b=0.016 p=0.206 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=6 duration=12.7s exit=pool_drained fetch=[attempted=6 ok=6 fail=0 cancelled=0] recon=0.239 top5_ga=['0.82', '0.79', '0.79', '0.79', '0.71'] top5_nov=['0.26', '0.36', '0.01', '0.31', '1.00'] ig_ema=0.353
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave DAO governance structure proposal submission requirements AIP' -> 6 pages, top_ga=0.82 (new evidence gathered)
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=10 ranked=6 top_ga=0.771
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://seekingalpha.com/symbol/AAVE-USD
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://seekingalpha.com/symbol/AAVE-USD chunks=2
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.766 psi=0.092 recon=0.278 ig=0.168 b=0.016 p=0.077 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.761 psi=0.161 recon=0.245 ig=0.234 b=0.016 p=0.147 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.786 psi=0.202 recon=0.234 ig=0.190 b=0.016 p=0.189 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=4 duration=16.1s exit=pool_drained fetch=[attempted=4 ok=4 fail=0 cancelled=0] recon=0.221 top5_ga=['0.82', '0.79', '0.79', '0.72'] top5_nov=['0.25', '0.01', '0.36', '1.00'] ig_ema=0.229
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave governance timelock delay execution on-chain' -> 4 pages, top_ga=0.82 (new evidence gathered)
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.810 psi=0.092 recon=0.198 ig=0.178 b=0.016 p=0.078 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.738 psi=0.050 recon=0.268 ig=0.274 b=0.016 p=0.035 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=2 duration=17.5s exit=pool_drained fetch=[attempted=2 ok=2 fail=0 cancelled=0] recon=0.268 top5_ga=['0.80', '0.66'] top5_nov=['1.00', '0.65'] ig_ema=0.274
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave Safety Module staking governance rewards 2025 2026' -> 2 pages, top_ga=0.80 (new evidence gathered)
+lethe-1  | lethe.tools.executor | INFO | TOOL_RESULT: tool=web_search queries=4 fresh=4 cached=0 evidence=250
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=1/4 items=256/789
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=2/4 items=512/789
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=3/4 items=768/789
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=4/4 items=789/789
+lethe-1  | lethe.loop.apply_ops | INFO | EV_DEDUP_EMBED: n=789 duration=17.7s rate=44.7/s
+lethe-1  | lethe.loop.apply_ops | DEBUG | CALL_EVIDENCE: tool=web_search items=250 ingested=4
+lethe-1  | lethe.loop.apply_ops | DEBUG | CALL_EVIDENCE: tool=web_search items=838 ingested=17
+lethe-1  | lethe.loop.apply_ops | DEBUG | CALLS_INGEST_DONE: ops=2 fail=0 zero_yield=0 unique_calls=2
+lethe-1  | lethe.loop.iterate | INFO | ITER_DONE: iter=5 task=t-a005 desc='Governance: AAVE DAO structure, proposals, voting mechanism,' duration=129.7s [select=0.6s ctx=0.7s llm=91.2s apply=37.1s] ops=3 parse_err=0 op_fail=0 tok=19522 ga=0.827 nov=0.769 stab_ema=0.977 pressure=0.059 graph=[tasks=7(done=0) evidence=452]
+lethe-1  | lethe.main | INFO | PROGRESS: iter=5/200 [converging] | convergence=90% pressure=6% budget=36% spent | graph=[tasks=7(done=0) evidence=452] | ops_this_iter=3 errors=0
+lethe-1  | lethe.loop.budget_mgr | DEBUG | BUDGET_CHECK: iter=5 progress=0.369 pressure=0.063 conv=0.932 zy=0
+lethe-1  | lethe.loop.iterate | DEBUG | RANK_RESULT: winner=t-a006(0.0248) runner_up=t-a001(0.0242) n=6
+lethe-1  | lethe.graph.indexes | DEBUG | SIMILAR_GROUPS: n=6 sizes=[126, 48, 56, 46, 73, 110]
+lethe-1  | lethe.graph.indexes | DEBUG | SIMILAR_SYNC: desired=2 upsert=2(new=0) prune=0 delta=0 threshold=0.920
+lethe-1  | lethe.context.expand | DEBUG | PPR: iters=60 nodes=459(emb=459) edges=475 seeds=2 top5=['0.2545', '0.2148', '0.0395', '0.0383', '0.0350']
+lethe-1  | lethe.context.score | DEBUG | SCORING: n=459 ga_w=0.500(eff=0.647) pr_w=0.353 entropy=0.579 p=0.063 top=0.996 mean=0.426
+lethe-1  | lethe.context.knapsack | DEBUG | KNAPSACK_RESERVE: 2 priority nodes (93 tokens)
+lethe-1  | lethe.context.knapsack | DEBUG | KNAPSACK_GREEDY: selected=190 tokens=17179/17222 objective=43.658 beta=0.700 verbosities={'verbatim': 188, 'gist': 2}
+lethe-1  | lethe.context | DEBUG | CTX_COMPOSE: candidates=459 scored=459 packed=190 budget=17222
+lethe-1  | lethe.llm.client | WARNING | JSON_TRUNCATION_RECOVERY: closed 1 braces, 0 brackets — response was incomplete
+lethe-1  | lethe.llm.client | WARNING | STRUCTURED_PARSE_FAIL: n_diags=1 n_ops=0 first=Invalid JSON syntax — check for missing commas, brackets, or quotes.
+lethe-1  | lethe.llm.client | DEBUG | STRUCTURED_REPAIR: attempt=1/2 delay=1.2s
+lethe-1  | lethe.din.parse_json | DEBUG | JSON_PARSE: ops=2 ref_errors=0 types=['CallOp', 'CallOp']
+lethe-1  | lethe.llm.client | INFO | STRUCTURED_REPAIR: recovered 2 ops on attempt 1
+lethe-1  | lethe.loop.iterate | INFO | STEP4_REPAIRED: recovered after 2 attempts
+lethe-1  | lethe.loop.apply_ops | DEBUG | GRAPH_OPS_DONE: ops=0 fail=0 pending_calls=2 total_attempted=2 pre_emb=0
+lethe-1  | lethe.tools.executor | DEBUG | TOOL_EXEC: tool=web_search task=3d372682 params={"queries": ["Aave V4 launch Ethereum 2025 hub spoke architecture", "Aave GHO stablecoin savings upgrade 2025 peg", "Aave Plasma integration September 2025", "Aave v3 new chain deployments 2024 2025 A
+lethe-1  | lethe.tools.executor | DEBUG | TOOL_EXEC: tool=web_search task=3d372682 params={"queries": ["Aave V3.7 isolated eModes update 2024", "Aave ERC-4626 share accounting migration 2025", "Aave bug bounty Immunefi 2025", "Aave Labs development update May 2025 roadmap", "Aave v2 deprec
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave V4 launch Ethereum 2025 hub spoke architecture' dim=2560 session_pressure=0.059 time_budget=12741s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave GHO stablecoin savings upgrade 2025 peg' dim=2560 session_pressure=0.059 time_budget=12741s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave Plasma integration September 2025' dim=2560 session_pressure=0.059 time_budget=12741s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave v3 new chain deployments 2024 2025 Aptos XLayer Mantle' dim=2560 session_pressure=0.059 time_budget=12741s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave governance Aave Will Win framework revenue shift 2025' dim=2560 session_pressure=0.059 time_budget=12741s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave V3.7 isolated eModes update 2024' dim=2560 session_pressure=0.059 time_budget=12741s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave ERC-4626 share accounting migration 2025' dim=2560 session_pressure=0.059 time_budget=12741s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave bug bounty Immunefi 2025' dim=2560 session_pressure=0.059 time_budget=12741s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave Labs development update May 2025 roadmap' dim=2560 session_pressure=0.059 time_budget=12741s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave v2 deprecation 2024' dim=2560 session_pressure=0.059 time_budget=12741s
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave GHO stablecoin savings upgrade 2025 peg' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave Plasma integration September 2025' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave v3 new chain deployments 2024 2025 Aptos XLayer Mantle' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V4 launch Ethereum 2025 hub spoke architecture' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave governance Aave Will Win framework revenue shift 2025' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V3.7 isolated eModes update 2024' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave ERC-4626 share accounting migration 2025' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave bug bounty Immunefi 2025' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave Labs development update May 2025 roadmap' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave v2 deprecation 2024' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave GHO stablecoin savings upgrade 2025 peg aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave GHO stablecoin savings upgrade 2025 peg aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave GHO stablecoin savings upgrade 2025 peg en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave Plasma integration September 2025 en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave Plasma integration September 2025 aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave Plasma integration September 2025 aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave v3 new chain deployments 2024 2025 Aptos XLayer Mantle en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave v3 new chain deployments 2024 2025 Aptos XLayer Mantle aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave v3 new chain deployments 2024 2025 Aptos XLayer Mantle aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V4 launch Ethereum 2025 hub spoke architecture aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V4 launch Ethereum 2025 hub spoke architecture aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V4 launch Ethereum 2025 hub spoke architecture en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave governance Aave Will Win framework revenue shift 2025 aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave governance Aave Will Win framework revenue shift 2025 en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave governance Aave Will Win framework revenue shift 2025 aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V3.7 isolated eModes update 2024 en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V3.7 isolated eModes update 2024 aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V3.7 isolated eModes update 2024 aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave ERC-4626 share accounting migration 2025 aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave ERC-4626 share accounting migration 2025 aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave ERC-4626 share accounting migration 2025 en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave bug bounty Immunefi 2025 aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave bug bounty Immunefi 2025 en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave bug bounty Immunefi 2025 aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave Labs development update May 2025 roadmap aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave Labs development update May 2025 roadmap en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave Labs development update May 2025 roadmap aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=10 ranked=6 top_ga=0.768
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave v2 deprecation 2024 en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave v2 deprecation 2024 aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.745 psi=0.095 recon=0.318 ig=0.162 b=0.020 p=0.077 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave v2 deprecation 2024 aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=10 ranked=6 top_ga=0.775
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.761 psi=0.153 recon=0.244 ig=0.254 b=0.020 p=0.136 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.794 psi=0.151 recon=0.219 ig=0.204 b=0.020 p=0.135 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=5 score=0.737 psi=0.218 recon=0.236 ig=0.322 b=0.020 p=0.202 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=6 duration=30.5s exit=pool_drained fetch=[attempted=6 ok=6 fail=0 cancelled=0] recon=0.225 top5_ga=['0.83', '0.83', '0.83', '0.79', '0.68'] top5_nov=['0.00', '0.49', '0.32', '0.25', '0.76'] ig_ema=0.350
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave GHO stablecoin savings upgrade 2025 peg' -> 6 pages, top_ga=0.83 (new evidence gathered)
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.740 psi=0.095 recon=0.326 ig=0.161 b=0.020 p=0.077 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=1 duration=30.7s exit=pool_drained fetch=[attempted=1 ok=1 fail=0 cancelled=0] recon=0.326 top5_ga=['0.67'] top5_nov=['1.00'] ig_ema=0.161
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave Plasma integration September 2025' -> 1 pages, top_ga=0.67 (new evidence gathered)
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=10 ranked=6 top_ga=0.754
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=10 ranked=6 top_ga=0.781
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=0 duration=31.3s exit=urls_exhausted fetch=[attempted=0 ok=0 fail=0 cancelled=0] recon=1.000 top5_ga=[] top5_nov=[] ig_ema=0.000
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_EMPTY: query='Aave V4 launch Ethereum 2025 hub spoke architecture' returned 0 pages
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://seekingalpha.com/symbol/AAVE-USD
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://seekingalpha.com/symbol/AAVE-USD chunks=2
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.777 psi=0.095 recon=0.258 ig=0.170 b=0.020 p=0.077 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.776 psi=0.165 recon=0.221 ig=0.234 b=0.020 p=0.149 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.801 psi=0.201 recon=0.209 ig=0.190 b=0.020 p=0.185 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=5 score=0.733 psi=0.203 recon=0.231 ig=0.331 b=0.020 p=0.187 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=6 duration=36.6s exit=pool_drained fetch=[attempted=6 ok=6 fail=0 cancelled=0] recon=0.220 top5_ga=['0.84', '0.82', '0.82', '0.79', '0.74'] top5_nov=['0.34', '0.01', '0.35', '0.24', '1.00'] ig_ema=0.361
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave v3 new chain deployments 2024 2025 Aptos XLayer Mantle' -> 6 pages, top_ga=0.84 (new evidence gathered)
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=20 ranked=11 top_ga=0.749
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.740 psi=0.095 recon=0.326 ig=0.161 b=0.020 p=0.077 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.703 psi=0.118 recon=0.327 ig=0.251 b=0.020 p=0.100 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=10 ranked=6 top_ga=0.772
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.681 psi=0.125 recon=0.335 ig=0.296 b=0.020 p=0.108 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=5 score=0.721 psi=0.191 recon=0.279 ig=0.302 b=0.020 p=0.174 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=12 ranked=7 top_ga=0.872
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.740 psi=0.095 recon=0.325 ig=0.161 b=0.020 p=0.077 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=1 duration=43.8s exit=pool_drained fetch=[attempted=1 ok=1 fail=0 cancelled=0] recon=0.325 top5_ga=['0.67'] top5_nov=['1.00'] ig_ema=0.161
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave v2 deprecation 2024' -> 1 pages, top_ga=0.67 (new evidence gathered)
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=13 ranked=8 top_ga=0.827
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=11 ranked=7 top_ga=0.839
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=10 score=0.640 psi=0.215 recon=0.291 ig=0.493 b=0.020 p=0.199 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=11 duration=45.1s exit=pool_drained fetch=[attempted=11 ok=11 fail=0 cancelled=0] recon=0.299 top5_ga=['0.82', '0.81', '0.80', '0.77', '0.67'] top5_nov=['0.28', '0.61', '0.00', '0.32', '1.00'] ig_ema=0.499
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave bug bounty Immunefi 2025' -> 11 pages, top_ga=0.82 (new evidence gathered)
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=11 ranked=7 top_ga=0.911
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.814 psi=0.096 recon=0.191 ig=0.179 b=0.020 p=0.078 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.829 psi=0.158 recon=0.190 ig=0.144 b=0.020 p=0.141 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.810 psi=0.217 recon=0.195 ig=0.183 b=0.020 p=0.201 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://research.ixfi.com/news/aave-unveils-ambitious-five-year-roadmap-v4-upgrade-proposal-now-live
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.740 psi=0.095 recon=0.327 ig=0.161 b=0.020 p=0.077 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=5 score=0.746 psi=0.153 recon=0.208 ig=0.334 b=0.020 p=0.136 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=6 duration=48.9s exit=pool_drained fetch=[attempted=6 ok=6 fail=0 cancelled=0] recon=0.193 top5_ga=['0.88', '0.86', '0.81', '0.81', '0.79'] top5_nov=['0.41', '0.27', '0.00', '1.00', '0.21'] ig_ema=0.379
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave governance Aave Will Win framework revenue shift 2025' -> 6 pages, top_ga=0.88 (new evidence gathered)
+lethe-1  | lethe.tools.executor | INFO | TOOL_RESULT: tool=web_search queries=5 fresh=5 cached=0 evidence=395
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.749 psi=0.160 recon=0.257 ig=0.263 b=0.020 p=0.144 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.758 psi=0.215 recon=0.239 ig=0.260 b=0.020 p=0.199 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=3 duration=51.4s exit=pool_drained fetch=[attempted=3 ok=3 fail=0 cancelled=0] recon=0.239 top5_ga=['0.81', '0.79', '0.67'] top5_nov=['0.57', '0.15', '1.00'] ig_ema=0.260
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave V3.7 isolated eModes update 2024' -> 3 pages, top_ga=0.81 (new evidence gathered)
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_NO_RESP: url=https://ethdaily.io/aave-upgrades-sgho-to-erc-4626
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://ethdaily.io/aave-upgrades-sgho-to-erc-4626 chunks=4
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.836 psi=0.096 recon=0.152 ig=0.184 b=0.020 p=0.078 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=1 duration=75.8s exit=pool_drained fetch=[attempted=1 ok=1 fail=0 cancelled=0] recon=0.152 top5_ga=['0.85'] top5_nov=['1.00'] ig_ema=0.184
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave ERC-4626 share accounting migration 2025' -> 1 pages, top_ga=0.85 (new evidence gathered)
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://research.ixfi.com/news/aave-unveils-ambitious-five-year-roadmap-v4-upgrade-proposal-now-live chunks=1
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.725 psi=0.094 recon=0.355 ig=0.157 b=0.020 p=0.076 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=1 duration=78.1s exit=pool_drained fetch=[attempted=1 ok=1 fail=0 cancelled=0] recon=0.355 top5_ga=['0.65'] top5_nov=['1.00'] ig_ema=0.157
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave Labs development update May 2025 roadmap' -> 1 pages, top_ga=0.65 (new evidence gathered)
+lethe-1  | lethe.tools.executor | INFO | TOOL_RESULT: tool=web_search queries=5 fresh=5 cached=0 evidence=316
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=1/2 items=256/297
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=2/2 items=297/297
+lethe-1  | lethe.loop.apply_ops | INFO | EV_DEDUP_EMBED: n=297 duration=8.0s rate=37.3/s
+lethe-1  | lethe.loop.apply_ops | DEBUG | CALL_EVIDENCE: tool=web_search items=395 ingested=6
+lethe-1  | lethe.loop.apply_ops | DEBUG | CALL_EVIDENCE: tool=web_search items=316 ingested=9
+lethe-1  | lethe.loop.apply_ops | DEBUG | CALLS_INGEST_DONE: ops=2 fail=0 zero_yield=0 unique_calls=2
+lethe-1  | lethe.loop.iterate | INFO | ITER_DONE: iter=6 task=t-a006 desc='Recent developments: latest updates, new features, integrati' duration=192.0s [select=0.7s ctx=0.9s llm=103.1s apply=87.3s] ops=2 parse_err=0 op_fail=0 tok=19187 ga=0.835 nov=0.763 stab_ema=0.993 pressure=0.063 graph=[tasks=7(done=0) evidence=467]
+lethe-1  | lethe.main | INFO | PROGRESS: iter=6/200 [converging] | convergence=93% pressure=6% budget=37% spent | graph=[tasks=7(done=0) evidence=467] | ops_this_iter=2 errors=0
+lethe-1  | lethe.loop.budget_mgr | DEBUG | BUDGET_CHECK: iter=6 progress=0.382 pressure=0.067 conv=0.946 zy=0
+lethe-1  | lethe.loop.iterate | DEBUG | RANK_RESULT: winner=t-a003(0.0233) runner_up=t-a001(0.0233) n=6
+lethe-1  | lethe.graph.indexes | DEBUG | SIMILAR_GROUPS: n=6 sizes=[126, 48, 71, 46, 73, 110]
+lethe-1  | lethe.graph.indexes | DEBUG | SIMILAR_SYNC: desired=2 upsert=2(new=0) prune=0 delta=0 threshold=0.920
+lethe-1  | lethe.context.expand | DEBUG | PPR: iters=60 nodes=474(emb=474) edges=490 seeds=2 top5=['0.2503', '0.2191', '0.0388', '0.0377', '0.0345']
+lethe-1  | lethe.context.score | DEBUG | SCORING: n=474 ga_w=0.500(eff=0.652) pr_w=0.348 entropy=0.597 p=0.067 top=0.996 mean=0.427
+lethe-1  | lethe.context.knapsack | DEBUG | KNAPSACK_RESERVE: 2 priority nodes (109 tokens)
+lethe-1  | lethe.context.knapsack | DEBUG | KNAPSACK_GREEDY: selected=192 tokens=17213/17222 objective=44.321 beta=0.700 verbosities={'verbatim': 191, 'gist': 1}
+lethe-1  | lethe.context | DEBUG | CTX_COMPOSE: candidates=474 scored=474 packed=192 budget=17222
+lethe-1  | lethe.llm.client | WARNING | JSON_TRUNCATION_RECOVERY: closed 1 braces, 0 brackets — response was incomplete
+lethe-1  | lethe.din.parse_json | DEBUG | JSON_PARSE: ops=2 ref_errors=0 types=['CallOp', 'CallOp']
+lethe-1  | lethe.loop.apply_ops | DEBUG | GRAPH_OPS_DONE: ops=0 fail=0 pending_calls=2 total_attempted=2 pre_emb=0
+lethe-1  | lethe.tools.executor | DEBUG | TOOL_EXEC: tool=web_search task=879b2f9a params={"queries": ["Aave supported chains list V2 V3 deployment all networks 2025 2026", "Aave V2 vs V3 differences features comparison", "site:aave.com/docs aave-v3 markets overview chains", "Aave V3 deplo
+lethe-1  | lethe.tools.executor | DEBUG | TOOL_EXEC: tool=web_search task=879b2f9a params={"queries": ["Aave V2 deprecation timeline Ethereum which chains still running V2", "Aave V3 new features isolated assets eMode PTokens efficiency", "DefiLlama Aave TVL by chain all networks"]}
+lethe-1  | lethe.tools.executor | DEBUG | QUERY_DEDUP: reusing prior result for task=879b2f9a
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave supported chains list V2 V3 deployment all networks 2025 2026' dim=2560 session_pressure=0.063 time_budget=12612s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='site:aave.com/docs aave-v3 markets overview chains' dim=2560 session_pressure=0.063 time_budget=12612s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave V3 deployment Polygon Avalanche Optimism Arbitrum Fantom Harmony' dim=2560 session_pressure=0.063 time_budget=12612s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave V2 deprecation timeline Ethereum which chains still running V2' dim=2560 session_pressure=0.063 time_budget=12612s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave V3 new features isolated assets eMode PTokens efficiency' dim=2560 session_pressure=0.063 time_budget=12612s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='DefiLlama Aave TVL by chain all networks' dim=2560 session_pressure=0.063 time_budget=12612s
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='site:aave.com/docs aave-v3 markets overview chains' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_EMPTY: query='site:aave.com/docs aave-v3 markets overview chains' page=1 no results
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: no URLs discovered, returning empty result
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_EMPTY: query='site:aave.com/docs aave-v3 markets overview chains' returned 0 pages
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V3 deployment Polygon Avalanche Optimism Arbitrum Fantom Harmony' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave supported chains list V2 V3 deployment all networks 2025 2026' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V2 deprecation timeline Ethereum which chains still running V2' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V3 new features isolated assets eMode PTokens efficiency' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | INFO | SEARCH_BACKOFF_RESET: engines recovered after 1 consecutive failures
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='DefiLlama Aave TVL by chain all networks' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V3 deployment Polygon Avalanche Optimism Arbitrum Fantom Harmony en.wikiped' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V3 deployment Polygon Avalanche Optimism Arbitrum Fantom Harmony aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave supported chains list V2 V3 deployment all networks 2025 2026 aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave supported chains list V2 V3 deployment all networks 2025 2026 aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V3 deployment Polygon Avalanche Optimism Arbitrum Fantom Harmony aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave supported chains list V2 V3 deployment all networks 2025 2026 en.wikipedia.' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V2 deprecation timeline Ethereum which chains still running V2 en.wikipedia' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V2 deprecation timeline Ethereum which chains still running V2 aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V2 deprecation timeline Ethereum which chains still running V2 aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V3 new features isolated assets eMode PTokens efficiency aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V3 new features isolated assets eMode PTokens efficiency aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V3 new features isolated assets eMode PTokens efficiency en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=10 ranked=6 top_ga=0.762
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=10 ranked=6 top_ga=0.781
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=0 duration=14.3s exit=urls_exhausted fetch=[attempted=0 ok=0 fail=0 cancelled=0] recon=1.000 top5_ga=[] top5_nov=[] ig_ema=0.000
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_EMPTY: query='Aave supported chains list V2 V3 deployment all networks 2025 2026' returned 0 pages
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://seekingalpha.com/symbol/AAVE-USD
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://seekingalpha.com/symbol/AAVE-USD chunks=2
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.773 psi=0.097 recon=0.265 ig=0.170 b=0.021 p=0.077 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=10 ranked=6 top_ga=0.757
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.777 psi=0.166 recon=0.221 ig=0.235 b=0.021 p=0.148 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.803 psi=0.195 recon=0.207 ig=0.191 b=0.021 p=0.178 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='DefiLlama Aave TVL by chain all networks defillama.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='DefiLlama Aave TVL by chain all networks datawallet.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.731 psi=0.096 recon=0.343 ig=0.159 b=0.021 p=0.076 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=1 duration=18.6s exit=pool_drained fetch=[attempted=1 ok=1 fail=0 cancelled=0] recon=0.343 top5_ga=['0.66'] top5_nov=['1.00'] ig_ema=0.159
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave V2 deprecation timeline Ethereum which chains still running V2' -> 1 pages, top_ga=0.66 (new evidence gathered)
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=5 score=0.773 psi=0.300 recon=0.199 ig=0.274 b=0.021 p=0.285 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='DefiLlama Aave TVL by chain all networks github.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=6 duration=19.1s exit=pool_drained fetch=[attempted=6 ok=6 fail=0 cancelled=0] recon=0.221 top5_ga=['0.83', '0.82', '0.82', '0.79', '0.74'] top5_nov=['0.27', '0.01', '0.36', '0.30', '1.00'] ig_ema=0.373
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave V3 deployment Polygon Avalanche Optimism Arbitrum Fantom Harmony' -> 6 pages, top_ga=0.83 (new evidence gathered)
+lethe-1  | lethe.tools.executor | INFO | TOOL_RESULT: tool=web_search queries=4 fresh=3 cached=1 evidence=408
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=10 ranked=6 top_ga=0.782
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.729 psi=0.096 recon=0.347 ig=0.158 b=0.021 p=0.076 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=10 ranked=6 top_ga=0.876
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.749 psi=0.150 recon=0.270 ig=0.247 b=0.021 p=0.131 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.781 psi=0.145 recon=0.244 ig=0.199 b=0.021 p=0.127 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.833 psi=0.098 recon=0.156 ig=0.183 b=0.021 p=0.078 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=5 score=0.763 psi=0.237 recon=0.220 ig=0.276 b=0.021 p=0.221 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.822 psi=0.163 recon=0.155 ig=0.212 b=0.021 p=0.145 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=6 duration=24.0s exit=pool_drained fetch=[attempted=6 ok=6 fail=0 cancelled=0] recon=0.238 top5_ga=['0.83', '0.81', '0.81', '0.80', '0.67'] top5_nov=['0.26', '0.00', '0.48', '0.29', '0.88'] ig_ema=0.373
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave V3 new features isolated assets eMode PTokens efficiency' -> 6 pages, top_ga=0.83 (new evidence gathered)
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.792 psi=0.172 recon=0.169 ig=0.268 b=0.021 p=0.155 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=5 score=0.761 psi=0.137 recon=0.175 ig=0.340 b=0.021 p=0.118 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=6 duration=26.6s exit=pool_drained fetch=[attempted=6 ok=6 fail=0 cancelled=0] recon=0.167 top5_ga=['0.87', '0.85', '0.85', '0.84', '0.80'] top5_nov=['0.17', '0.23', '0.20', '1.00', '0.35'] ig_ema=0.328
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='DefiLlama Aave TVL by chain all networks' -> 6 pages, top_ga=0.87 (new evidence gathered)
+lethe-1  | lethe.tools.executor | INFO | TOOL_RESULT: tool=web_search queries=3 fresh=3 cached=0 evidence=274
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=1/2 items=256/442
+lethe-1  | lethe.loop.apply_ops | INFO | EV_EMBED_PROGRESS: slice=2/2 items=442/442
+lethe-1  | lethe.loop.apply_ops | INFO | EV_DEDUP_EMBED: n=442 duration=10.9s rate=40.7/s
+lethe-1  | lethe.loop.apply_ops | DEBUG | CALL_EVIDENCE: tool=web_search items=408 ingested=12
+lethe-1  | lethe.loop.apply_ops | DEBUG | CALL_EVIDENCE: tool=web_search items=274 ingested=5
+lethe-1  | lethe.loop.apply_ops | DEBUG | CALLS_INGEST_DONE: ops=2 fail=0 zero_yield=0 unique_calls=2
+lethe-1  | lethe.loop.iterate | INFO | ITER_DONE: iter=7 task=t-a003 desc='Multi-chain deployment: which chains Aave is deployed on, V2' duration=109.2s [select=0.7s ctx=0.8s llm=68.7s apply=38.9s] ops=2 parse_err=0 op_fail=0 tok=18973 ga=0.850 nov=0.761 stab_ema=0.998 pressure=0.067 graph=[tasks=7(done=0) evidence=484]
+lethe-1  | lethe.main | INFO | PROGRESS: iter=7/200 [converging] | convergence=95% pressure=7% budget=38% spent | graph=[tasks=7(done=0) evidence=484] | ops_this_iter=2 errors=0
+lethe-1  | lethe.loop.budget_mgr | DEBUG | BUDGET_CHECK: iter=7 progress=0.390 pressure=0.070 conv=0.953 zy=0
+lethe-1  | lethe.loop.iterate | DEBUG | RANK_RESULT: winner=t-a001(0.0222) runner_up=t-a002(0.0202) n=6
+lethe-1  | lethe.graph.indexes | DEBUG | SIMILAR_GROUPS: n=6 sizes=[143, 48, 71, 46, 73, 110]
+lethe-1  | lethe.graph.indexes | DEBUG | SIMILAR_SYNC: desired=3 upsert=3(new=1) prune=0 delta=1 threshold=0.920
+lethe-1  | lethe.context.expand | DEBUG | PPR: iters=61 nodes=491(emb=491) edges=509 seeds=2 top5=['0.2507', '0.2197', '0.0389', '0.0345', '0.0345']
+lethe-1  | lethe.context.score | DEBUG | SCORING: n=491 ga_w=0.500(eff=0.645) pr_w=0.355 entropy=0.571 p=0.070 top=0.996 mean=0.424
+lethe-1  | lethe.context.knapsack | DEBUG | KNAPSACK_RESERVE: 2 priority nodes (136 tokens)
+lethe-1  | lethe.context.knapsack | DEBUG | KNAPSACK_GREEDY: selected=194 tokens=17213/17222 objective=44.101 beta=0.700 verbosities={'verbatim': 193, 'gist': 1}
+lethe-1  | lethe.context | DEBUG | CTX_COMPOSE: candidates=491 scored=491 packed=194 budget=17222
+lethe-1  | lethe.din.parse_json | DEBUG | JSON_PARSE: ops=2 ref_errors=0 types=['CallOp', 'ContinueOp']
+lethe-1  | lethe.loop.apply_ops | DEBUG | GRAPH_OPS_DONE: ops=0 fail=0 pending_calls=1 total_attempted=2 pre_emb=0
+lethe-1  | lethe.tools.executor | DEBUG | TOOL_EXEC: tool=web_search task=2adf8c8a params={"queries": ["Aave protocol how lending borrowing works overcollateralized mechanics site:aave.com/docs", "Aave flash loans how they work unlimited site:aave.com", "Aave V4 Hub Spoke architecture feat
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave protocol how lending borrowing works overcollateralized mechanics site:aave' dim=2560 session_pressure=0.067 time_budget=12420s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave flash loans how they work unlimited site:aave.com' dim=2560 session_pressure=0.067 time_budget=12420s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave V4 Hub Spoke architecture features explained' dim=2560 session_pressure=0.067 time_budget=12420s
+lethe-1  | lethe.search.engine | DEBUG | RESEARCH_START: query='Aave E-Mode isolation mode stable rate variable rate explained' dim=2560 session_pressure=0.067 time_budget=12420s
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave protocol how lending borrowing works overcollateralized mechanics site:aave' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_EMPTY: query='Aave protocol how lending borrowing works overcollateralized mechanics site:aave' page=1 no results
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: no URLs discovered, returning empty result
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_EMPTY: query='Aave protocol how lending borrowing works overcollateralized mechanics site:aave' returned 0 pages
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave flash loans how they work unlimited site:aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_EMPTY: query='Aave flash loans how they work unlimited site:aave.com' page=1 no results
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: no URLs discovered, returning empty result
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_EMPTY: query='Aave flash loans how they work unlimited site:aave.com' returned 0 pages
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V4 Hub Spoke architecture features explained' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave E-Mode isolation mode stable rate variable rate explained' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | INFO | SEARCH_BACKOFF_RESET: engines recovered after 2 consecutive failures
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V4 Hub Spoke architecture features explained aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V4 Hub Spoke architecture features explained en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave V4 Hub Spoke architecture features explained aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage', 'wikipedia']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave E-Mode isolation mode stable rate variable rate explained aave.com' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave E-Mode isolation mode stable rate variable rate explained en.wikipedia.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=10 ranked=6 top_ga=0.791
+lethe-1  | lethe.search.provider | WARNING | SEARCH_ENGINES_DOWN: query='Aave E-Mode isolation mode stable rate variable rate explained aave.org' engines=['brave', 'duckduckgo', 'google', 'mojeek', 'qwant', 'startpage']
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://seekingalpha.com/symbol/AAVE-USD
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://seekingalpha.com/symbol/AAVE-USD chunks=2
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.775 psi=0.098 recon=0.262 ig=0.170 b=0.023 p=0.077 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | DISCOVER: seeded=10 extra_queries=3 total=10 ranked=6 top_ga=0.822
+lethe-1  | lethe.drivers.browser | DEBUG | RENDER_HTTP_403: url=https://seekingalpha.com/symbol/AAVE-USD
+lethe-1  | lethe.search.fetch | INFO | CLEARNET_OK: url=https://seekingalpha.com/symbol/AAVE-USD chunks=2
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=1 score=0.780 psi=0.098 recon=0.253 ig=0.171 b=0.023 p=0.077 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=1 duration=10.0s exit=pool_drained fetch=[attempted=1 ok=1 fail=0 cancelled=0] recon=0.253 top5_ga=['0.75'] top5_nov=['1.00'] ig_ema=0.171
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave E-Mode isolation mode stable rate variable rate explained' -> 1 pages, top_ga=0.75 (new evidence gathered)
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=2 score=0.723 psi=0.092 recon=0.279 ig=0.274 b=0.023 p=0.071 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=3 score=0.727 psi=0.135 recon=0.235 ig=0.352 b=0.023 p=0.115 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | DEBUG | CONV_STEP: n=5 score=0.763 psi=0.220 recon=0.208 ig=0.295 b=0.023 p=0.202 w=0.000 fail_ratio=0.00
+lethe-1  | lethe.search.engine | INFO | RESEARCH_DONE: pages=6 duration=13.9s exit=pool_drained fetch=[attempted=6 ok=6 fail=0 cancelled=0] recon=0.205 top5_ga=['0.85', '0.83', '0.83', '0.81', '0.74'] top5_nov=['0.54', '0.25', '0.02', '0.31', '1.00'] ig_ema=0.327
+lethe-1  | lethe.tools.executor | INFO | RESEARCH_YIELD: query='Aave V4 Hub Spoke architecture features explained' -> 6 pages, top_ga=0.85 (new evidence gathered)
+lethe-1  | lethe.tools.executor | INFO | TOOL_RESULT: tool=web_search queries=4 fresh=4 cached=0 evidence=127
+lethe-1  | lethe.loop.apply_ops | INFO | EV_DEDUP_EMBED: n=82 duration=2.5s rate=32.2/s
+lethe-1  | lethe.loop.apply_ops | DEBUG | CALL_EVIDENCE: tool=web_search items=127 ingested=4
+lethe-1  | lethe.loop.apply_ops | DEBUG | CALLS_INGEST_DONE: ops=1 fail=0 zero_yield=0 unique_calls=1
+lethe-1  | lethe.loop.iterate | INFO | ITER_DONE: iter=8 task=t-a001 desc='Protocol overview: what Aave is, core lending/borrowing mech' duration=94.3s [select=0.7s ctx=1.2s llm=74.9s apply=17.5s] ops=1 parse_err=0 op_fail=0 tok=19182 ga=0.850 nov=0.759 stab_ema=0.999 pressure=0.070 graph=[tasks=7(done=0) evidence=488]
+lethe-1  | lethe.main | INFO | PROGRESS: iter=8/200 [converging] | convergence=95% pressure=7% budget=39% spent | graph=[tasks=7(done=0) evidence=488] | ops_this_iter=1 errors=0
+lethe-1  | lethe.loop.budget_mgr | DEBUG | BUDGET_CHECK: iter=8 progress=0.395 pressure=0.072 conv=0.954 zy=0
+lethe-1  | lethe.loop.budget_mgr | INFO | BUDGET_TERM: psi=0.841 conv=0.954 plateau=0.881 pressure=0.072 iter=8
+lethe-1  | lethe.main | INFO | SESSION_TERMINATE: reason=convergence after iter=8 elapsed=2184s — Converged: psi=0.8410 (conv=0.954 plateau=0.881 pressure=0.072) after 8 iterations
+lethe-1  | lethe.compose.assembly | DEBUG | ASSEMBLE: sections=6 groups=2 budget=18022
+lethe-1  | lethe.compose.assembly | INFO | ASSEMBLE_DONE: sections=6 groups=2 answer_len=20943
+lethe-1  | lethe.main | INFO | FINALIZE_GRAPH: 7/7 tasks marked DONE
+lethe-1  | lethe.graph.indexes | DEBUG | SIMILAR_GROUPS: n=6 sizes=[143, 53, 71, 46, 110, 73]
+lethe-1  | lethe.graph.indexes | DEBUG | SIMILAR_SYNC: desired=4 upsert=4(new=1) prune=0 delta=1 threshold=0.920
+lethe-1  | lethe.main | INFO | SESSION_DONE: 2463.7s iters=8 ops=25 errors=0 tokens=195651 answer_len=20943 reason=convergence
