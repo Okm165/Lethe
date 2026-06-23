@@ -208,8 +208,9 @@ class GraphStore:
     ) -> None:
         """Create a typed edge between two nodes.
 
-        Logs a warning if either endpoint node is missing (MATCH fails silently
-        in Neo4j MERGE). This prevents orphaned edges from going unnoticed.
+        Raises ``ValueError`` if either endpoint node is missing (MATCH yields
+        zero rows). Callers create edges within the same transaction as their
+        nodes, so a missing endpoint indicates a logic bug.
         """
         props = _edge_props_to_dict(edge.props)
         result = await tx.run(
@@ -222,11 +223,9 @@ class GraphStore:
         )
         record = await result.single()
         if record is None:
-            log.warning(
-                "EDGE_MISS: %s %s→%s — endpoint node missing",
-                edge.etype.value,
-                str(edge.src)[:12],
-                str(edge.tgt)[:12],
+            raise ValueError(
+                f"EDGE_MISS: {edge.etype.value} {str(edge.src)[:12]}→{str(edge.tgt)[:12]}"
+                " — endpoint node missing"
             )
 
     async def clear_session(self) -> None:
