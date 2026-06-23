@@ -23,6 +23,7 @@ from lethe.graph.schema import (
     NodeLabel,
     NodeType,
     TaskNode,
+    estimate_tokens,
 )
 
 if TYPE_CHECKING:
@@ -145,7 +146,7 @@ def collect_sections(
         if not isinstance(node, TaskNode):
             return
 
-        if node.is_done and node.result_summary and node_id != root_id:
+        if node.is_done and node.result_summary:
             content = node.result_summary
             evs = produced_by.get(node_id, [])
             if evs:
@@ -246,13 +247,13 @@ async def assemble_answer(
         root_node = await store.get_node(tx, root_task_id, NodeLabel.TASK)
         all_nodes = await get_all_nodes_map(tx)
         all_edges = await get_all_edges(tx)
-    assert isinstance(root_node, TaskNode)
-
-    if root_node.is_done and root_node.result_summary:
-        return root_node.result_summary
+    if not isinstance(root_node, TaskNode):
+        raise ValueError(f"Root node {root_task_id} is not a TaskNode")
 
     sections = collect_sections(all_nodes, root_task_id, all_edges)
     if not sections:
+        if root_node.is_done and root_node.result_summary:
+            return root_node.result_summary
         return root_node.display_result
 
     tasks_only = tuple(t for t, _ in sections)
@@ -264,7 +265,7 @@ async def assemble_answer(
     groups = group_by_budget(
         ordered_sections,
         context_budget,
-        token_fn=lambda s: max(1, len(s[1]) // 3),
+        token_fn=lambda s: estimate_tokens(s[1]),
     )
 
     log.debug(
