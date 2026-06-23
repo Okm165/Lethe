@@ -34,15 +34,15 @@ from lethe.embed.signals import EMATracker
 from lethe.embed.smooth import budget_horizon, clamp01
 from lethe.embed.spectral import (
     ConvergenceTracker,
+    attention_weighted_ga,
     convergence_score,
-    top_k_weighted_ga,
 )
 from lethe.embed.static_ops import (
     batch_cosine_similarity,
+    cosine_similarity,
     normalize_cosine,
     normalize_cosine_batch,
 )
-from lethe.embed.static_ops import cosine_similarity as _goal_alignment
 from lethe.graph.schema import EMPTY_EMBEDDING_2D, is_empty_embedding
 from lethe.search.adapters import FetchResult, is_blocked_host, is_fetchable_url, normalize_url
 from lethe.search.provider import SearchHit, SearXNGProvider  # noqa: TCH001
@@ -60,6 +60,12 @@ Tor-hostile domains and made failure patterns non-reproducible."""
 _DOMAIN_SKIPPED: Final = "DOMAIN_SKIPPED"
 """Sentinel returned by _fetch_and_embed_inner when a domain skip fires.
 Distinct from None (genuine failure) so callers don't inflate fail_ratio."""
+
+_WASTE_FAIL_SCALE: Final[float] = 0.2
+"""Fail ratio → waste pressure scale. At 100% fail rate, waste_pressure = 0.2."""
+
+_WASTE_MIN_ATTEMPTS: Final[int] = 30
+"""Minimum attempted pages before waste_pressure activates."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -232,7 +238,7 @@ def _score_page(
     The convergence step derives information gain H(novelty, GA) itself;
     storing it per page would duplicate that computation for no consumer.
     """
-    raw_ga = _goal_alignment(page_emb, goal_query_emb)
+    raw_ga = cosine_similarity(page_emb, goal_query_emb)
     ga = normalize_cosine(raw_ga)
     nov = clamp01(_novelty(page_emb, existing_embs))
     return DiscoveredPage(
@@ -301,7 +307,7 @@ def _convergence_step(
     raw_ig = 2.0 * page_novelty * page_ga / (page_novelty + page_ga + 1e-8)
     state.ig_ema.update(raw_ig)
 
-    ga_weighted = top_k_weighted_ga(page_gas, np.ones_like(page_gas))
+    ga_weighted = attention_weighted_ga(page_gas, np.ones_like(page_gas))
     ig_saturation = 1.0 - state.ig_ema.value
     score = convergence_score(
         goal_alignment=ga_weighted,
@@ -317,7 +323,9 @@ def _convergence_step(
     budget_term = 1.0 - (1.0 - session_term) * (1.0 - time_pressure)
 
     fail_ratio = n_failed / max(n_attempted, 1)
-    waste_pressure = clamp01(fail_ratio * 0.2) if n_attempted >= 30 else 0.0
+    waste_pressure = (
+        clamp01(fail_ratio * _WASTE_FAIL_SCALE) if n_attempted >= _WASTE_MIN_ATTEMPTS else 0.0
+    )
 
     plateau = state.conv_tracker.plateau_signal(
         window=config.convergence_window,
@@ -420,7 +428,6 @@ class ResearchEngine:
         self._session_fetched: set[str] = set()
         self._in_flight: set[str] = set()
         self._fetched_lock = asyncio.Lock()
-        self._domain_failures: dict[str, int] = {}
 
     async def close(self) -> None:
         """Release provider resources (HTTP connections)."""
@@ -526,16 +533,17 @@ class ResearchEngine:
         url: str,
         norm: str,
         call_fetched: set[str],
+        domain_failures: dict[str, int],
     ) -> tuple[FetchResult, np.ndarray] | str | None:
         """Render, extract, and embed a single URL. Pure I/O, no scoring.
 
         Returns:
             (FetchResult, embedding) on success.
-            _DOMAIN_SKIPPED sentinel on probabilistic domain skip.
+            _DOMAIN_SKIPPED sentinel when domain exceeds failure threshold.
             None on genuine fetch/embed failure.
         """
         try:
-            return await self._fetch_and_embed_inner(url, norm, call_fetched)
+            return await self._fetch_and_embed_inner(url, norm, call_fetched, domain_failures)
         finally:
             async with self._fetched_lock:
                 self._in_flight.discard(norm)
@@ -545,6 +553,7 @@ class ResearchEngine:
         url: str,
         norm: str,
         call_fetched: set[str],
+        domain_failures: dict[str, int],
     ) -> tuple[FetchResult, np.ndarray] | str | None:
         """Fetch and embed a URL, marking it completed only on success.
 
@@ -554,7 +563,7 @@ class ResearchEngine:
         can distinguish skips from genuine failures in waste_pressure.
         """
         domain = urlparse(url).netloc.lower().removeprefix("www.")
-        n_fails = self._domain_failures.get(domain, 0)
+        n_fails = domain_failures.get(domain, 0)
         if n_fails >= _DOMAIN_FAIL_THRESHOLD:
             log.debug(
                 "DOMAIN_SKIP: url=%s domain=%s fails=%d",
@@ -566,9 +575,9 @@ class ResearchEngine:
 
         result = await self._crawler.fetch_one(url)
         if result.is_empty:
-            self._domain_failures[domain] = self._domain_failures.get(domain, 0) + 1
+            domain_failures[domain] = domain_failures.get(domain, 0) + 1
             return None
-        self._domain_failures.pop(domain, None)
+        domain_failures.pop(domain, None)
         try:
             capped = list(result.chunks[:_MAX_EMBED_CHUNKS])
             chunk_embs = await self._embed.embed_batch(capped)
@@ -605,6 +614,7 @@ class ResearchEngine:
         ranked: Iterable[RankedURL],
         stats: _SessionStats,
         call_fetched: set[str],
+        domain_failures: dict[str, int],
     ) -> AsyncIterator[tuple[FetchResult, np.ndarray]]:
         """Sliding window of fetch+embed coroutines over GA-ranked URLs.
 
@@ -625,7 +635,8 @@ class ResearchEngine:
                 if pair is None:
                     break
                 url, norm = pair
-                pending.add(asyncio.create_task(self._fetch_and_embed(url, norm, call_fetched)))
+                task = self._fetch_and_embed(url, norm, call_fetched, domain_failures)
+                pending.add(asyncio.create_task(task))
 
             while pending:
                 done, pending = await asyncio.wait(
@@ -636,7 +647,7 @@ class ResearchEngine:
                 for task in done:
                     try:
                         result = task.result()
-                    except Exception as exc:
+                    except (OSError, httpx.HTTPError, asyncio.CancelledError, ValueError) as exc:
                         msg = str(exc).split("\n", 1)[0][:80]
                         log.debug("PIPELINE_FAIL: %s(%s)", type(exc).__name__, msg)
                         stats.attempted += 1
@@ -656,9 +667,8 @@ class ResearchEngine:
                     if pair is None:
                         break
                     url, norm = pair
-                    pending.add(
-                        asyncio.create_task(self._fetch_and_embed(url, norm, call_fetched))
-                    )
+                    task = self._fetch_and_embed(url, norm, call_fetched, domain_failures)
+                    pending.add(asyncio.create_task(task))
         finally:
             stats.cancelled = len(pending)
             for t in pending:
@@ -685,9 +695,7 @@ class ResearchEngine:
 
         research_t0 = time.perf_counter()
 
-        self._domain_failures = {
-            d: max(0, n - 1) for d, n in self._domain_failures.items() if n > 1
-        }
+        domain_failures: dict[str, int] = {}
 
         log.debug(
             "RESEARCH_START: query='%s' dim=%d session_pressure=%.3f time_budget=%.0fs",
@@ -733,7 +741,9 @@ class ResearchEngine:
         stats = _SessionStats()
         call_fetched: set[str] = set()
         exit_reason = "urls_exhausted"
-        async for fetch_result, page_emb in self._stream_pages(ranked, stats, call_fetched):
+        async for fetch_result, page_emb in self._stream_pages(
+            ranked, stats, call_fetched, domain_failures
+        ):
             emb_matrix = np.stack(page_embs) if page_embs else EMPTY_EMBEDDING_2D
             page = _score_page(
                 fetch_result,
