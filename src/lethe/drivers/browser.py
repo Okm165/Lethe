@@ -329,7 +329,7 @@ class BrowserClient:
                 )
                 page = await ctx.new_page()
                 await page.route(
-                    "**/*.{png,jpg,jpeg,gif,webp,svg,ico,woff,woff2,ttf,eot,css,mp4,webm}",
+                    "**/*.{png,jpg,jpeg,gif,webp,svg,ico,woff,woff2,ttf,eot,css}",
                     lambda route: route.abort(),
                 )
                 cdp = cast("_CDP", await ctx.new_cdp_session(page))
