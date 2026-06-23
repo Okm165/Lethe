@@ -14,13 +14,25 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from lethe.embed.smooth import clamp01, clamp01_vec
-from lethe.embed.spectral import EMPTY_SVD
+from lethe.embed.spectral import ATTENTION_SOFTMAX_TAU, EMPTY_SVD
 from lethe.embed.static_ops import unit_vector
 
 log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from lethe.embed.spectral import SharedSVD
+
+_CENTERING_FADE_SCALE: float = 8.0
+"""Mean-centering fade-in half-life: α = 1 − exp(−n/scale).
+
+At n=8, α ≈ 0.63; at n=16, α ≈ 0.87. Small corpora use raw cosine;
+large corpora use mean-centered similarity (IDF-like effect)."""
+
+_NORM_GATE_FLOOR: float = 1e-4
+"""Shifted-embedding norm below which novelty is suppressed to zero.
+
+Prevents near-centroid vectors (which project to near-zero after
+mean-centering) from producing unreliable similarity values."""
 
 
 def novelty(
@@ -52,23 +64,27 @@ def novelty(
         )
 
     n = existing_embs.shape[0]
-    shift = (1.0 - math.exp(-n / 8.0)) * np.mean(existing_embs, axis=0)
+    shift = (1.0 - math.exp(-n / _CENTERING_FADE_SCALE)) * np.mean(existing_embs, axis=0)
     shifted_existing = existing_embs - shift
     shifted_new = new_emb - shift
 
     cn_norm = float(np.linalg.norm(shifted_new))
-    norm_gate = clamp01(cn_norm / 1e-4)
+    norm_gate = clamp01(cn_norm / _NORM_GATE_FLOOR)
     safe_cn_norm = max(cn_norm, 1e-12)
     norms = np.linalg.norm(shifted_existing, axis=1) + 1e-8
     sims = np.clip(
         (shifted_existing / norms[:, np.newaxis]) @ (shifted_new / safe_cn_norm), -1.0, 1.0
     )
-    tau = 10.0
-    scaled = tau * sims
+    scaled = ATTENTION_SOFTMAX_TAU * sims
     scaled -= scaled.max()
     weights = np.exp(scaled)
     weights /= weights.sum()
     return clamp01((1.0 - float(np.dot(weights, sims))) * norm_gate)
+
+
+def evidence_strength(ga: float, floor: float, ceil: float) -> float:
+    """Scalar GA→strength: floor + clamp01(ga) × (ceil − floor)."""
+    return floor + clamp01(ga) * (ceil - floor)
 
 
 def batch_strengths(
@@ -76,9 +92,7 @@ def batch_strengths(
     floor: float = 0.30,
     ceil: float = 0.95,
 ) -> np.ndarray:
-    """Linear map from goal-alignment to evidence strength.
-
-    strength = floor + clamp01(ga) × (ceil − floor)
+    """Vectorized GA→strength: floor + clamp01(ga) × (ceil − floor).
 
     GA ∈ [0, 1] → strength ∈ [floor, ceil]. C∞, monotone,
     respects the original signal magnitudes. Items with similar
