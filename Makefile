@@ -18,7 +18,7 @@ boundary-check:
 	@echo "Checking architectural boundaries..."
 	@! rg "from lethe\.graph\.store" src/lethe/tools/ 2>/dev/null || (echo "P6 VIOLATION: tools/ → store" && exit 1)
 	@! rg "from lethe\.graph" src/lethe/llm/ 2>/dev/null || (echo "P7 VIOLATION: llm/ → graph/" && exit 1)
-	@! rg "from lethe\.(graph\.store|graph\.queries|din|llm|loop)" src/lethe/embed/ --glob '!embed_text.py' 2>/dev/null || (echo "P8 VIOLATION: embed/ → infra (graph.schema + embed_text→llm allowed)" && exit 1)
+	@! rg "from lethe\.(graph\.store|graph\.queries|din|llm|loop)" src/lethe/embed/ 2>/dev/null || (echo "P8 VIOLATION: embed/ → infra (graph.schema allowed)" && exit 1)
 	@! rg "from lethe\.(embed|llm)" src/lethe/din/ 2>/dev/null || (echo "P4 VIOLATION: din/ → embed/llm" && exit 1)
 	@! rg "from lethe\.graph\.store" src/lethe/din/ 2>/dev/null || (echo "P4b VIOLATION: din/ → graph.store (read-only)" && exit 1)
 	@! rg "from lethe\.(loop|din)" src/lethe/search/ 2>/dev/null || (echo "P1 VIOLATION: search/ → loop layer" && exit 1)

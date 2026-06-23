@@ -4,7 +4,7 @@ Generates concise embedding-optimized text that captures the core fact
 from longer content. The embedding model encodes this projection rather
 than raw content, improving vector retrieval quality.
 
-Falls back to mechanical stripping when LLM is unavailable.
+Falls back to raw text when LLM is unavailable.
 """
 
 from __future__ import annotations
@@ -25,8 +25,8 @@ _EMBED_TEXT_SYSTEM: Final = (
     "ONE sentence: the specific claim or fact. "
     "Include names, numbers, dates — the details that distinguish this from related content. "
     "No meta-language ('this article', 'the author'). "
-    "Good: 'eBPF CVE-2023-2163 enables unprivileged escalation via verifier bounds bypass' "
-    "Bad: 'This discusses security vulnerabilities in the eBPF subsystem'"
+    "Good: 'TCP Reno uses AIMD to converge on fair bandwidth allocation' "
+    "Bad: 'This discusses network congestion control algorithms'"
 )
 
 _EMBED_INPUT_CHAR_LIMIT: Final[int] = 24_000
@@ -35,7 +35,7 @@ _EMBED_INPUT_CHAR_LIMIT: Final[int] = 24_000
 async def generate_embed_text(llm: LLMClient, raw_text: str) -> str:
     """Generate embedding-optimized text via LLM reasoning.
 
-    Sends up to ~2K tokens for quality claim identification. Full content
+    Sends up to ~8K tokens (24K chars) for claim identification. Full content
     lives in the node; embed_text drives vector retrieval only.
     """
     bounded = raw_text[:_EMBED_INPUT_CHAR_LIMIT]
