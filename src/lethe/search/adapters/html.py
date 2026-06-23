@@ -58,8 +58,5 @@ def _parse_title(html: str) -> str:
     except (etree.XMLSyntaxError, etree.ParserError, ValueError):
         return ""
 
-    if tree is None:  # pyright: ignore[reportUnnecessaryComparison]
-        return ""
-
     title_el = tree.find(".//title")
     return title_el.text.strip()[:200] if title_el is not None and title_el.text else ""
