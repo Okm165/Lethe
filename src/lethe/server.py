@@ -139,17 +139,18 @@ def _error(msg: str, *, status: int = 400) -> Response:
     )
 
 
-def _log_and_format_error(exc: BaseException, goal: str, *, stream: bool) -> tuple[str, str, int]:
+def _log_and_format_error(
+    exc: BaseException, goal: str, *, log_prefix: str
+) -> tuple[str, str, int]:
     """Log and format an agent execution error.
 
     Returns (error_message, error_type, status_code).
     Uses exception type hierarchy — no string matching on error messages.
     """
-    prefix = "AGENT_STREAM_FAIL" if stream else "AGENT_FAIL"
     if isinstance(exc, (OSError, httpx.HTTPError)):
         log.error(
             "%s: goal='%s' err=%s(%s)",
-            prefix,
+            log_prefix,
             goal[:80],
             type(exc).__name__,
             str(exc)[:200],
@@ -161,7 +162,7 @@ def _log_and_format_error(exc: BaseException, goal: str, *, stream: bool) -> tup
         )
     log.exception(
         "%s: goal='%s' err=%s(%s)",
-        prefix,
+        log_prefix,
         goal[:80],
         type(exc).__name__,
         str(exc)[:200],
@@ -211,7 +212,7 @@ async def chat_completions(request: Request) -> Response:
         try:
             answer = await run(goal, _CONFIG, system_instructions=system_instructions)
         except Exception as exc:
-            msg, _, status = _log_and_format_error(exc, goal, stream=False)
+            msg, _, status = _log_and_format_error(exc, goal, log_prefix="AGENT_FAIL")
             return _error(msg, status=status)
 
     return Response(_completion(answer, rid=rid, model=req.model, ts=ts), media_type=_JSON)
@@ -234,13 +235,12 @@ async def _sse_stream(
         try:
             answer = await run(goal, _CONFIG, system_instructions=system_instructions)
         except Exception as exc:
-            msg, err_type, _ = _log_and_format_error(exc, goal, stream=True)
+            msg, err_type, _ = _log_and_format_error(exc, goal, log_prefix="AGENT_STREAM_FAIL")
             yield f"data: {json.dumps({'error': {'message': msg, 'type': err_type}})}\n\n"
             return
-
-    yield _chunk(rid=rid, model=model, ts=ts, content=answer)
-    yield _chunk(rid=rid, model=model, ts=ts, finish_reason="stop")
-    yield "data: [DONE]\n\n"
+        yield _chunk(rid=rid, model=model, ts=ts, content=answer)
+        yield _chunk(rid=rid, model=model, ts=ts, finish_reason="stop")
+        yield "data: [DONE]\n\n"
 
 
 async def list_models(_request: Request) -> JSONResponse:
