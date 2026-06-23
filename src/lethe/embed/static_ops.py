@@ -41,11 +41,6 @@ def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
     return float(np.clip(np.dot(a, b) / (na * nb), -1.0, 1.0))
 
 
-goal_alignment = cosine_similarity
-"""Cross-prefix cosine: task (search_document) vs goal (search_query).
-Raw cosine in [-1, 1]. Alias preserved for grep-ability."""
-
-
 def batch_cosine_similarity(matrix: np.ndarray, vector: np.ndarray) -> np.ndarray:
     """Cosine similarity between each row of matrix and a single vector.
 
