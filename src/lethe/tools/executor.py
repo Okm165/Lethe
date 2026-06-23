@@ -197,7 +197,7 @@ async def execute_tool(
             content="All queries returned no results",
         )
 
-    all_q_embs = [q_emb for _, q_emb in non_cached]
+    all_q_embs = list(query_embs)
     blended_emb: np.ndarray | None = None
     if all_q_embs:
         stacked = np.stack(all_q_embs)
@@ -231,7 +231,7 @@ async def _run_web_research(
     time_budget_s: float,
 ) -> ToolResult:
     """Execute a full web research session and return multi-evidence result."""
-    hard_deadline = time_budget_s * 1.15 + 30.0
+    hard_deadline = time_budget_s * 1.15 + 30.0  # 15% margin + 30s convergence grace
     try:
         research_result = await asyncio.wait_for(
             engine.research(
@@ -250,7 +250,7 @@ async def _run_web_research(
         )
         return ToolResult(
             success=False,
-            content=f"Research timed out after {hard_deadline:.0f}s for '{query}'",
+            content=f"Research timed out for '{query}'",
         )
     except (OSError, httpx.HTTPError, ValueError) as exc:
         log.warning(
