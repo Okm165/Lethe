@@ -148,7 +148,7 @@ class SearXNGProvider:
         max_pages = max_pages if max_pages is not None else self._config.max_pages
         for pageno in range(1, max_pages + 1):
             if pageno > 1:
-                await asyncio.sleep(1.5)
+                await asyncio.sleep(_MIN_REQUEST_GAP_S)
             params = {**base_params, "pageno": pageno}
             data = await self._fetch_page(query, params, pageno)
             if data is None:
