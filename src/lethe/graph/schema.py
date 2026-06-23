@@ -16,7 +16,6 @@ Relationships:
 
 from __future__ import annotations
 
-import math
 import re
 from dataclasses import dataclass, field, fields
 from enum import Enum
@@ -44,12 +43,25 @@ EMPTY_NODE_ID: Final[NodeId] = NodeId("")
 EMPTY_EMBEDDING: Final[np.ndarray] = np.empty(0, dtype=np.float32)
 EMPTY_EMBEDDING_2D: Final[np.ndarray] = np.empty((0, 0), dtype=np.float32)
 
-EMPTY_RELS: Final[MappingProxyType[NodeId, list[str]]] = MappingProxyType({})
+_EMPTY_RELS: Final[MappingProxyType[NodeId, list[str]]] = MappingProxyType({})
 
 
 def is_empty_embedding(emb: np.ndarray) -> bool:
     """Check if embedding is the empty sentinel or a zero vector."""
     return emb.shape == (0,) or float(np.linalg.norm(emb)) < 1e-8
+
+
+_CHARS_PER_TOKEN: Final[int] = 3
+"""Conservative chars-per-token ratio for budget estimation.
+
+Default tokenizers average ~4 chars/token for English prose, but
+scientific/technical text averages ~3. Using 3 prevents context overflow.
+"""
+
+
+def estimate_tokens(text: str, floor: int = 1) -> int:
+    """Estimate token count from character length."""
+    return max(floor, len(text) // _CHARS_PER_TOKEN)
 
 
 # ---------------------------------------------------------------------------
@@ -112,12 +124,25 @@ class ShortIdPrefix(Enum):
 
 @dataclass(frozen=True, slots=True)
 class EdgeProps:
-    """Typed edge properties for SIMILAR_TO edges."""
+    """Typed edge properties for SIMILAR_TO edges.
+
+    NLI scores (support, contradiction, confidence) default to 0.0,
+    triggering graceful degradation at all consumer sites:
+    PPR kernel κ = c·h + (1-c)·sim·(1-contra) collapses to sim when
+    all NLI fields are zero (contra=0 → multiplier is 1).
+    DIN annotations require confidence > 0.5 to emit.
+    """
 
     similarity: float = 0.0
+    support: float = 0.0
+    contradiction: float = 0.0
+    confidence: float = 0.0
 
     def __post_init__(self) -> None:
         _validate_unit_float(self.similarity, "similarity")
+        _validate_unit_float(self.support, "support")
+        _validate_unit_float(self.contradiction, "contradiction")
+        _validate_unit_float(self.confidence, "confidence")
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,23 +214,6 @@ class TaskNode:
         """Best available textual result for composition."""
         return self.result_summary or self.description
 
-    def selection_score(
-        self,
-        goal_alignment: float,
-        *,
-        depth_weight: float,
-        times_selected: int = 0,
-    ) -> float:
-        """Selection priority: GA × depth_weight × 1/√(1+n) diminishing.
-
-        depth_weight = 1/(1+depth) from BFS root distance. Tasks closer
-        to root (more downstream dependents) get higher structural weight.
-        Orphan tasks (not reachable from root) receive near-zero weight
-        (~1e-4), strongly deprioritizing them in selection.
-        """
-        diminishing = 1.0 / math.sqrt(1.0 + times_selected)
-        return goal_alignment * depth_weight * diminishing
-
     @property
     def label(self) -> NodeLabel:
         return NodeLabel.TASK
@@ -217,7 +225,7 @@ class TaskNode:
     def serialize_context(
         self,
         verbosity: Verbosity,
-        rels: Mapping[NodeId, list[str]] = EMPTY_RELS,
+        rels: Mapping[NodeId, list[str]] = _EMPTY_RELS,
     ) -> str:
         """Render this task as a DIN-Read line for the LLM prompt.
 
@@ -276,14 +284,18 @@ class EvidenceNode:
     def serialize_context(
         self,
         verbosity: Verbosity,
-        rels: Mapping[NodeId, list[str]] = EMPTY_RELS,
+        rels: Mapping[NodeId, list[str]] = _EMPTY_RELS,
     ) -> str:
         """Render this evidence as a DIN-Read ``>EVI`` line for the LLM prompt."""
         content = gist(self.content, verbosity, max_chars=400)
         sup = " SUPERSEDED" if self.superseded else ""
         sid = f" {self.short_id}" if self.short_id else ""
         src = f' src="{self.source_description}"' if self.source_description else ""
-        return f'  >EVI{sid}{src} "{content}"{sup}'
+        line = f'  >EVI{sid}{src} "{content}"{sup}'
+        if rels and self.id in rels:
+            for rel_line in rels[self.id]:
+                line += f"\n{rel_line}"
+        return line
 
 
 NodeType = TaskNode | EvidenceNode
@@ -297,7 +309,7 @@ NodeType = TaskNode | EvidenceNode
 class GraphSnapshot:
     """Immutable view for DIN validation. Created once per parse call."""
 
-    short_id_map: dict[ShortId, NodeId]
+    short_id_map: Mapping[ShortId, NodeId]
 
 
 # ---------------------------------------------------------------------------
@@ -375,61 +387,13 @@ class CandidateNode:
         if self.pagerank_score < 0.0:
             raise ValueError("pagerank_score must be >= 0")
 
-    _CHARS_PER_TOKEN: Final[int] = 3
-    """Conservative chars-per-token ratio.
-
-    Default tokenizers average ~4 chars/token for English prose, but
-    scientific/technical text (microplastics, polyethylene, BERT) averages
-    ~3. Using 3 prevents context overflow on dense content.
-    """
-
     def estimated_tokens(self, verbosity: Verbosity = Verbosity.VERBATIM) -> int:
         """Estimated serialized token count at the given verbosity.
 
-        Computes from actual serialized char estimate (content + DIN
-        overhead) divided by _CHARS_PER_TOKEN. Must track serialize_context
-        output closely — the knapsack budget depends on it.
+        Derived from actual serialize_context output — no separate char
+        model to keep in sync. Floor of 5 accounts for DIN protocol overhead.
         """
-        content_chars = self._estimated_content_chars(verbosity)
-        overhead_chars = self.serialization_overhead_chars()
-        return max(5, (content_chars + overhead_chars) // self._CHARS_PER_TOKEN)
-
-    def _estimated_content_chars(self, verbosity: Verbosity) -> int:
-        """Chars of content that serialize_context will emit.
-
-        For VERBATIM TaskNodes, includes prepared_prompt and antifocus
-        sub-lines plus relationship lines — these are emitted by
-        serialize_context and must be budgeted or knapsack overflows.
-        """
-        n = self.node
-        if verbosity == Verbosity.GIST:
-            if isinstance(n, EvidenceNode):
-                return min(400, len(n.content))
-            base = min(120, len(n.primary_text))
-            if n.result_summary:
-                base += min(120, len(n.result_summary))
-            return base
-        if isinstance(n, EvidenceNode):
-            return len(n.primary_text)
-        base = len(n.primary_text)
-        if n.prepared_prompt:
-            base += len(n.prepared_prompt) + 12
-        if n.antifocus:
-            base += len(n.antifocus) + 10
-        if n.result_summary:
-            base += len(n.result_summary)
-        return base
-
-    def serialization_overhead_chars(self) -> int:
-        """Fixed chars from DIN markers, short_id, source, quotes."""
-        n = self.node
-        if isinstance(n, EvidenceNode):
-            chars = 17 + (len(n.short_id) + 1 if n.short_id else 0)
-            if n.source_description:
-                chars += len(n.source_description) + 7
-            return chars
-        chars = 10 + (len(n.short_id) + 1 if n.short_id else 0)
-        return chars
+        return estimate_tokens(self.node.serialize_context(verbosity), floor=5)
 
 
 @dataclass(frozen=True, slots=True)
@@ -441,7 +405,7 @@ class Subgraph:
 
 @dataclass(frozen=True, slots=True)
 class PositionedSubgraph:
-    """2-zone layout exploiting U-shape attention bias."""
+    """3-zone (head / bulk / tail) layout exploiting U-shape attention bias."""
 
     head: tuple[tuple[CandidateNode, Verbosity], ...]
     bulk: tuple[tuple[CandidateNode, Verbosity], ...]

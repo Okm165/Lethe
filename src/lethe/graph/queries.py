@@ -27,6 +27,7 @@ from lethe.graph.schema import (
     ShortId,
     TaskNode,
 )
+from lethe.graph.store import record_to_node
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -87,7 +88,6 @@ async def ready_set(tx: Tx) -> tuple[TaskNode, ...]:
         ORDER BY t.created_at ASC
         """
     )
-    from lethe.graph.store import record_to_node
 
     tasks: list[TaskNode] = []
     async for record in result:
@@ -123,8 +123,6 @@ async def get_children(
     parent_id: NodeId,
 ) -> tuple[TaskNode, ...]:
     """Get all child tasks (SUBTASK_OF) for a parent."""
-    from lethe.graph.store import record_to_node
-
     result = await tx.run(
         "MATCH (child:Task)-[:SUBTASK_OF]->(parent:Task {id: $id}) RETURN child",
         id=str(parent_id),
@@ -150,8 +148,6 @@ async def get_all_nodes_map(
     Returns a dict mapping NodeId → NodeType for PPR expansion,
     signal input extraction, and context scoring.
     """
-    from lethe.graph.store import record_to_node
-
     nodes: dict[NodeId, NodeType] = {}
     for label in NodeLabel:
         result = await tx.run(f"MATCH (n:{label.value}) RETURN n")
@@ -206,17 +202,27 @@ async def get_all_edges(tx: Tx) -> tuple[Edge, ...]:
     edges: list[Edge] = []
     async for record in result:
         raw_props = cast("dict[str, object]", record["props"]) if record["props"] else {}
-        sim_val: object = raw_props.get("similarity", 0.0)
-        sim = float(sim_val) if isinstance(sim_val, (int, float)) else 0.0
         edges.append(
             Edge(
                 src=NodeId(str(record["src"])),
                 tgt=NodeId(str(record["tgt"])),
                 etype=EdgeType(str(record["etype"])),
-                props=EdgeProps(similarity=sim),
+                props=EdgeProps(
+                    similarity=_float_prop(raw_props, "similarity"),
+                    support=_float_prop(raw_props, "support"),
+                    contradiction=_float_prop(raw_props, "contradiction"),
+                    confidence=_float_prop(raw_props, "confidence"),
+                ),
             )
         )
     return tuple(edges)
+
+
+def _float_prop(props: dict[str, object], key: str) -> float:
+    """Extract a [0,1] float from Neo4j relationship properties, clamped."""
+    val = props.get(key, 0.0)
+    f = float(val) if isinstance(val, (int, float)) else 0.0
+    return max(0.0, min(1.0, f))
 
 
 def extract_evidence_data(
