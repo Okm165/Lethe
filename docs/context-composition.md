@@ -57,27 +57,31 @@ Seeds are derived from the current iteration context:
 - **Terminal children** — completed or failed subtasks whose results inform the current task
 
 Each seed receives a weight proportional to its goal alignment squared plus
-a floor lift:
+a constant floor:
 
-$$w_{\text{seed}} = \text{GA}^2 + (1 - \text{soft\_gate}(\text{GA}, 0.15, T\!=\!12)) \cdot 0.05$$
+$$w_{\text{seed}} = \text{GA}^2 + 0.01$$
 
-Squaring amplifies high-GA seeds. The floor lift is gate-shaped: seeds
-with very low GA (well below 0.15) receive up to 0.05 additional weight,
-preventing them from being entirely ignored. The lift decays smoothly as
-GA increases, so high-GA seeds are unaffected.
+Squaring amplifies high-GA seeds. The floor prevents zero-weight seeds
+from being entirely excluded from the random walk.
 
 ### Transition Matrix
 
-Transition probabilities between nodes use softmax-scaled cosine similarity:
+Transition probabilities between nodes use softmax over logits:
 
-$$P(i \to j) = \frac{\exp(\tau \cdot \cos(\mathbf{e}_i, \mathbf{e}_j))}{\sum_k \exp(\tau \cdot \cos(\mathbf{e}_i, \mathbf{e}_k))}$$
+$$P(i \to j) = \frac{\exp(\tau \cdot \kappa_{ij})}{\sum_k \exp(\tau \cdot \kappa_{ik})}$$
 
-with temperature $\tau = 3.0$. Higher temperature concentrates probability
-on the most similar neighbors.
+with temperature $\tau = 3.0$. For structural edges (SUBTASK_OF, DEPENDS_ON,
+PRODUCED), $\kappa_{ij} = \text{normalize\_cosine}(\cos(\mathbf{e}_i, \mathbf{e}_j))$.
 
-For [`SIMILAR_TO`](graph-memory.md#similar_to-synchronization) edges, the stored similarity value is used directly instead
-of recomputing cosine — these edges represent pre-computed cross-branch
-semantic relationships.
+For [`SIMILAR_TO`](graph-memory.md#similar_to-synchronization) edges enriched
+with NLI scores, the logit uses the NLI kernel:
+
+$$\kappa_{ij} = c \cdot h + (1-c) \cdot \text{sim} \cdot (1 - \text{contra})$$
+
+where $h = \text{support} \cdot (1 - \text{contra})$. Contradiction
+penalizes both the NLI term and the cosine fallback, so contradicting
+neighbors are universally suppressed. When $c = 0$ (no NLI confidence),
+$\kappa$ degrades to $\text{sim} \cdot (1 - \text{contra})$.
 
 ### Power Iteration
 
@@ -113,9 +117,9 @@ $$e_{\text{shift}} = (1 - w_{\text{ga}}) \cdot H_{\text{norm}} \cdot 0.5$$
 
 where $H_{\text{norm}}$ is the normalized entropy of the PPR score
 distribution. When PPR scores are uniformly spread (high entropy), the
-shift increases the PR weight — the random walk found many equally-reachable
-nodes, so structural position matters more. When PPR concentrates on a few
-nodes (low entropy), GA dominates.
+shift increases the GA weight — the random walk is uninformative, so
+goal alignment must compensate. When PPR concentrates on a few
+nodes (low entropy), the walk is decisive and PR dominates.
 
 ### Pressure Shift
 
@@ -163,11 +167,14 @@ $\beta_{\min} = 0.3$, $\beta_{\max} = 0.7$.
 
 ### Incremental MIG
 
-For each candidate, the marginal gain is:
+For each candidate, the marginal gain uses a multiplicative redundancy
+penalty --- the relevance is scaled down rather than subtracted:
 
-$$\text{MIG}(c) = \text{relevance}(c) - \beta \cdot \max_{s \in \text{selected}} \cos(\mathbf{c}, \mathbf{s})$$
+$$\text{MIG}(c) = \text{relevance}(c) \cdot \bigl(1 - \beta \cdot \max_{s \in \text{selected}} \cos(\mathbf{c}, \mathbf{s})\bigr)$$
 
-The density (value per token) is:
+The multiplicative form ensures low-relevance items can never achieve
+negative marginal gain, keeping the objective monotone. The density
+(value per token) is:
 
 $$\text{density}(c) = \frac{\text{MIG}(c)}{\text{tokens}(c)}$$
 
@@ -188,14 +195,14 @@ score is selected and truncated to fit.
 
 ### Verbosity Tiers
 
-Each selected node receives a verbosity level based on its MIG score:
+All selected nodes start at VERBATIM. If the packed set exceeds the
+token budget, nodes are downgraded to GIST (first sentence only) in
+reverse density order until the set fits.
 
-$$w = \text{soft\_gate}(\text{MIG}, \text{verbatim\_threshold}, T\!=\!12)$$
-
-| Tier | Condition | Content |
-|------|-----------|---------|
-| VERBATIM | $w > 0.5$ | Full content included |
-| GIST | $w \leq 0.5$ | First sentence only (topology awareness without full content) |
+| Tier | Content |
+|------|---------|
+| VERBATIM | Full content included |
+| GIST | First sentence only (topology awareness without full content) |
 
 Two levels only — VERBATIM (full) and GIST (first sentence). The middle "summary" tier (arbitrary mid-text truncation) was removed as low-value over-engineering that produced garbled half-content.
 
