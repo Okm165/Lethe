@@ -126,12 +126,16 @@ def _to_op(
         )
     if isinstance(item, CreateTask):
         valid_deps: list[ShortId] = []
+        has_bad_dep = False
         for dep_id in item.depends:
             dep_diag = _validate_ref(dep_id, snapshot, pending_ids)
             if dep_diag:
                 diagnostics.append(dep_diag)
+                has_bad_dep = True
             else:
                 valid_deps.append(ShortId(dep_id))
+        if has_bad_dep:
+            return None
         return CreateOp(
             short_id=ShortId(item.id),
             description=item.description,
@@ -268,7 +272,7 @@ def parse(raw_text: str, snapshot: GraphSnapshot) -> ParseResult:
                     ref_diagnostics.append(
                         DINDiagnostic(
                             raw_text=str(sid),
-                            error_type=DiagnosticType.UNKNOWN_REF,
+                            error_type=DiagnosticType.VALIDATION,
                             suggestion=f"Duplicate create ID '{sid}' — "
                             "already exists or used earlier in batch",
                         )
@@ -300,6 +304,5 @@ def format_errors_for_retry(
     parts = ["Validation failed."]
     for d in diagnostics:
         parts.append(f"[{d.error_type.value}] {d.suggestion}")
-        if d.raw_text:
-            parts.append(f"  Previous output:\n{d.raw_text}")
+        parts.append(f"  Previous output:\n{d.raw_text}")
     return "\n".join(parts)
