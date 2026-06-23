@@ -18,7 +18,8 @@ Architecture:
     ├── ContextConfig         -- evidence selection & knapsack packing
     ├── ThinkingBudgetConfig  -- adaptive LLM reasoning depth
     ├── SearchConfig          -- zero-LLM web research loop
-    └── MediaConfig           -- CloakBrowser CDP
+    ├── MediaConfig           -- CloakBrowser CDP
+    └── NliConfig             -- DeBERTa NLI server (logical relationships)
 """
 
 from __future__ import annotations
@@ -168,10 +169,9 @@ class SearXNGConfig:
     timeout_s: HTTP timeout for search API calls.
     max_results: Safety cap per search call (server-side).
     max_pages: Number of SearXNG result pages to fetch per query.
-    engines: Comma-separated engine filter (empty = all enabled).
     categories: Comma-separated category filter (general, news, etc.).
     time_range: Temporal filter (day, week, month, year, empty=all).
-    language: Language filter for results (e.g., en, de, empty=all).
+    language: Language filter for results (default 'en').
     max_concurrent: Semaphore slots for concurrent SearXNG requests.
         Controls parallel query fan-out. Combined with the provider's
         circuit-breaker backoff, 3 concurrent slots drain discovery
@@ -240,8 +240,20 @@ class TerminationConfig:
     def __post_init__(self) -> None:
         if self.budget_iterations < 1:
             raise ValueError("budget_iterations must be >= 1")
-        if self.budget_alpha < 0.0:
-            raise ValueError("budget_alpha must be >= 0")
+        if self.wall_clock_timeout_s <= 0.0:
+            raise ValueError("wall_clock_timeout_s must be > 0")
+        if self.budget_alpha <= 0.0:
+            raise ValueError("budget_alpha must be > 0")
+        if not 0.0 <= self.convergence_weight <= 1.0:
+            raise ValueError("convergence_weight must be in [0, 1]")
+        if not 0.0 <= self.convergence_term_threshold <= 1.0:
+            raise ValueError("convergence_term_threshold must be in [0, 1]")
+        if self.plateau_window < 1:
+            raise ValueError("plateau_window must be >= 1")
+        if self.plateau_std_threshold <= 0.0:
+            raise ValueError("plateau_std_threshold must be > 0")
+        if not 0.0 <= self.plateau_min_level <= 1.0:
+            raise ValueError("plateau_min_level must be in [0, 1]")
 
 
 @dataclass(frozen=True, slots=True)
@@ -280,6 +292,8 @@ class EmbedConfig:
     strength_ceil: float = 0.95
 
     def __post_init__(self) -> None:
+        if not 0.0 < self.similar_to_creation_threshold <= 1.0:
+            raise ValueError("similar_to_creation_threshold must be in (0, 1]")
         if not 0.0 <= self.evidence_ga_floor <= 1.0:
             raise ValueError("evidence_ga_floor must be in [0, 1]")
         if not 0.0 < self.semantic_dedup_threshold <= 1.0:
@@ -326,18 +340,23 @@ class ContextConfig:
     ppr_max_iter: int = 100
     ppr_tolerance: float = 1e-6
     ppr_top_k: int = 500
+    ppr_softmax_tau: float = 3.0
     adagres_beta_min: float = 0.3
     adagres_beta_max: float = 0.7
     context_ratio: float = 0.55
     din_framing_tokens: int = 800
 
     def __post_init__(self) -> None:
+        if not 0.0 <= self.scoring_ga_weight <= 1.0:
+            raise ValueError("scoring_ga_weight must be in [0, 1]")
         if not 0.0 < self.adagres_beta_min <= self.adagres_beta_max:
             raise ValueError("adagres_beta_min must be > 0 and <= adagres_beta_max")
         if not 0.0 < self.ppr_damping < 1.0:
             raise ValueError("ppr_damping must be in (0, 1)")
         if not 0.0 < self.context_ratio <= 1.0:
             raise ValueError("context_ratio must be in (0, 1]")
+        if self.ppr_softmax_tau <= 0.0:
+            raise ValueError("ppr_softmax_tau must be > 0")
 
 
 @dataclass(frozen=True, slots=True)
@@ -458,12 +477,41 @@ class SearchConfig:
             raise ValueError("max_discovery_queries must be >= 1")
         if self.max_discovery_urls < 1:
             raise ValueError("max_discovery_urls must be >= 1")
-        if self.budget_alpha < 0.0:
-            raise ValueError("budget_alpha must be >= 0")
+        if self.budget_alpha <= 0.0:
+            raise ValueError("budget_alpha must be > 0")
         if self.convergence_window < 1:
             raise ValueError("convergence_window must be >= 1")
         if not 0.0 <= self.convergence_min_level <= 1.0:
             raise ValueError("convergence_min_level must be in [0, 1]")
+        if not 0.0 <= self.termination_psi_threshold <= 1.0:
+            raise ValueError("termination_psi_threshold must be in [0, 1]")
+        if not 0.0 <= self.research_ga_relative <= 1.0:
+            raise ValueError("research_ga_relative must be in [0, 1]")
+
+
+@dataclass(frozen=True, slots=True)
+class NliConfig:
+    """DeBERTa NLI inference server for logical relationship scoring.
+
+    Classifies (premise, hypothesis) pairs into entailment/neutral/contradiction.
+    Bidirectional classification produces 6 raw probabilities from which
+    support, contradiction, and confidence scores are derived.
+
+    Always active — PPR transitions use the NLI kernel for logical
+    relationship scoring. All GPU services run as mandatory sidecars.
+    """
+
+    base_url: str = "http://127.0.0.1:8070"
+    batch_size: int = 32
+    timeout_s: float = 60.0
+
+    def __post_init__(self) -> None:
+        if not self.base_url:
+            raise ValueError("base_url must be non-empty")
+        if self.batch_size < 1:
+            raise ValueError("batch_size must be >= 1")
+        if self.timeout_s <= 0:
+            raise ValueError("timeout_s must be > 0")
 
 
 @dataclass(frozen=True, slots=True)
@@ -480,6 +528,7 @@ class Config:
     thinking_budget: ThinkingBudgetConfig = field(default_factory=ThinkingBudgetConfig)
     search: SearchConfig = field(default_factory=SearchConfig)
     media: MediaConfig = field(default_factory=MediaConfig)
+    nli: NliConfig = field(default_factory=NliConfig)
 
     @classmethod
     def from_env(cls) -> Config:
@@ -498,6 +547,7 @@ class Config:
         _emb = EmbedConfig()
         _context = ContextConfig()
         _thinking = ThinkingBudgetConfig()
+        _nli = NliConfig()
         return cls(
             termination=TerminationConfig(
                 budget_iterations=int(
@@ -564,6 +614,9 @@ class Config:
                 max_concurrent=int(
                     os.environ.get("LETHE_EMBED_MAX_CONCURRENT", _embed.max_concurrent)
                 ),
+                model_dimensions=int(
+                    os.environ.get("LETHE_EMBED_MODEL_DIMENSIONS", _embed.model_dimensions)
+                ),
             ),
             searxng=SearXNGConfig(
                 base_url=os.environ.get("LETHE_SEARXNG_URL", _sxng.base_url),
@@ -596,6 +649,12 @@ class Config:
             search=SearchConfig(
                 max_inflight=int(
                     os.environ.get("LETHE_SEARCH_MAX_INFLIGHT", _search.max_inflight)
+                ),
+                discovery_max_pages=int(
+                    os.environ.get(
+                        "LETHE_SEARCH_DISCOVERY_MAX_PAGES",
+                        _search.discovery_max_pages,
+                    )
                 ),
                 max_discovery_queries=int(
                     os.environ.get(
@@ -642,6 +701,9 @@ class Config:
                 scoring_ga_weight=float(
                     os.environ.get("LETHE_SCORING_GA_WEIGHT", _context.scoring_ga_weight)
                 ),
+                ppr_softmax_tau=float(
+                    os.environ.get("LETHE_PPR_SOFTMAX_TAU", _context.ppr_softmax_tau)
+                ),
             ),
             thinking_budget=ThinkingBudgetConfig(
                 min_tokens=int(os.environ.get("LETHE_THINKING_MIN_TOKENS", _thinking.min_tokens)),
@@ -671,5 +733,10 @@ class Config:
                         _emb.query_dedup_threshold,
                     )
                 ),
+            ),
+            nli=NliConfig(
+                base_url=os.environ.get("LETHE_NLI_URL", _nli.base_url),
+                batch_size=int(os.environ.get("LETHE_NLI_BATCH_SIZE", _nli.batch_size)),
+                timeout_s=float(os.environ.get("LETHE_NLI_TIMEOUT_S", _nli.timeout_s)),
             ),
         )
