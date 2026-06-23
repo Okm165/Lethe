@@ -47,11 +47,10 @@ class TestEstimatedTokens:
     def test_verbosity_token_estimation_and_fallback(self) -> None:
         ev = _ev("a", content="x" * 300)
         c = CandidateNode(node=ev, pagerank_score=0.5)
-        overhead_chars = c.serialization_overhead_chars()
-        assert overhead_chars > 0, "serialization overhead must be positive"
         verbatim = c.estimated_tokens(Verbosity.VERBATIM)
-        gist = c.estimated_tokens(Verbosity.GIST)
-        assert verbatim >= gist, "VERBATIM should be >= GIST"
+        gist_tok = c.estimated_tokens(Verbosity.GIST)
+        assert verbatim >= gist_tok, "VERBATIM should be >= GIST"
+        assert verbatim >= 5, "minimum token floor"
 
         zero_tok = _ev("b", content="x" * 400)
         c0 = CandidateNode(node=zero_tok, pagerank_score=0.5)

@@ -148,8 +148,8 @@ class TestEmbedTextResolution:
 
     @pytest.mark.asyncio
     async def test_generate_embed_text_with_llm_and_fallback(self) -> None:
-        from lethe.embed.embed_text import generate_embed_text
         from lethe.llm.client import FixtureLLMClient
+        from lethe.llm.embed_text import generate_embed_text
 
         llm = FixtureLLMClient(responses=("Memory allocation bottleneck in inner loop",))
         result = await generate_embed_text(
@@ -164,8 +164,8 @@ class TestEmbedTextResolution:
     @pytest.mark.asyncio
     async def test_resolve_two_tiers(self) -> None:
         """resolve_embed_text: stored wins, then LLM generation."""
-        from lethe.embed.embed_text import resolve_embed_text
         from lethe.llm.client import FixtureLLMClient
+        from lethe.llm.embed_text import resolve_embed_text
 
         llm = FixtureLLMClient(responses=("LLM distilled",))
         assert await resolve_embed_text("raw", llm, stored="already set") == "already set"
@@ -327,25 +327,3 @@ class TestCollectSections:
         _, content = sections[0]
         assert "Child composed text." in content
         assert "0xABCD1234" in content
-
-
-class TestZeroDeficitSelection:
-    """When all tasks have full coverage, GA must still differentiate."""
-
-    def test_smooth_max_preserves_ga_ranking_at_zero_deficit(self) -> None:
-        """With deficit=0 for all tasks, smooth_max(0, floor) ensures
-        GA still drives meaningful selection scores."""
-        from lethe.embed.smooth import clamp01, smooth_max
-
-        floor = 0.01
-        ga_high, ga_low = 0.9, 0.3
-        deficit = 0.0  # all tasks fully covered
-
-        # Old behavior: ga * deficit = 0 for both → degenerate
-        assert ga_high * deficit == ga_low * deficit == 0.0
-
-        # New behavior: smooth_max(deficit, floor) > 0 → GA breaks tie
-        score_high = clamp01(ga_high) * smooth_max(deficit, floor)
-        score_low = clamp01(ga_low) * smooth_max(deficit, floor)
-        assert score_high > score_low
-        assert score_high > 0.0

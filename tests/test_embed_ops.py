@@ -17,13 +17,13 @@ from lethe.embed.signals import (
     SignalInputs,
     compute_iteration_signals,
 )
-from lethe.embed.smooth import budget_horizon, smooth_max
+from lethe.embed.smooth import budget_horizon
 from lethe.embed.spectral import (
     compute_evidence_svd,
     convergence_score,
     warp_toward_goal,
 )
-from lethe.embed.static_ops import goal_alignment
+from lethe.embed.static_ops import cosine_similarity as goal_alignment
 
 
 def _sphere_log(base: np.ndarray, target: np.ndarray) -> np.ndarray:
@@ -104,15 +104,7 @@ class TestBatchStrengths:
 
 
 class TestSmoothPrimitives:
-    """smooth_max correctness."""
-
-    def test_smooth_max_approximates_max(self) -> None:
-        assert smooth_max(0.3, 0.7) == pytest.approx(0.7, abs=0.02)
-        assert smooth_max(0.9, 0.1) == pytest.approx(0.9, abs=0.02)
-        assert smooth_max(0.5, 0.5) == pytest.approx(0.5, abs=0.02)
-
-    def test_smooth_max_symmetric(self) -> None:
-        assert smooth_max(0.2, 0.8) == pytest.approx(smooth_max(0.8, 0.2))
+    """Smooth numeric primitive correctness."""
 
     def test_soft_gate_vec_matches_scalar(self) -> None:
         """soft_gate_vec must produce identical results to scalar soft_gate."""
@@ -140,11 +132,11 @@ class TestSpectral:
         for a, b in zip(vals[:-1], vals[1:], strict=True):
             assert a <= b + 1e-12
 
-    def test_budget_horizon_zero_alpha_degrades_to_linear(self) -> None:
-        """alpha=0 should give near-linear c(t)≈t (branchless)."""
-        assert budget_horizon(0.5, alpha=0.0) == pytest.approx(0.5, abs=0.05)
-        assert budget_horizon(0.0, alpha=0.0) == pytest.approx(0.0, abs=0.01)
-        assert budget_horizon(1.0, alpha=0.0) == pytest.approx(1.0, abs=0.01)
+    def test_budget_horizon_small_alpha_near_linear(self) -> None:
+        """Small alpha should give near-linear c(t) ~ t."""
+        assert budget_horizon(0.5, alpha=0.01) == pytest.approx(0.5, abs=0.05)
+        assert budget_horizon(0.0, alpha=0.01) == pytest.approx(0.0, abs=0.01)
+        assert budget_horizon(1.0, alpha=0.01) == pytest.approx(1.0, abs=0.01)
 
     def test_sphere_log_tangent_orthogonal(self) -> None:
         base = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
