@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Final
 import numpy as np
 
 from lethe.chunk import chunk_page
-from lethe.embed.batch_ops import batch_strengths
+from lethe.embed.batch_ops import batch_strengths, evidence_strength
 from lethe.embed.smooth import soft_gate, soft_gate_vec
 from lethe.embed.static_ops import (
     batch_cosine_similarity,
@@ -210,7 +210,7 @@ async def ingest_evidence(
     if not content.strip():
         return ()
 
-    if len(content) >= _EMBED_CHUNK_THRESHOLD:
+    if len(content) >= _EMBED_CHUNK_THRESHOLD and is_empty_embedding(precomputed_emb):
         max_chars = _CHUNK_TARGET_CHARS
         chunks = chunk_page(content, max_chars=max_chars)
         while len(chunks) > _MAX_CHUNKS_PER_PAGE:
@@ -244,8 +244,7 @@ async def ingest_evidence(
 
     raw_ga = cosine_similarity(emb, goal_query_emb)
     ga = normalize_cosine(raw_ga)
-    gate = soft_gate(ga, ga_floor)
-    strength = (strength_floor + ga * (strength_ceil - strength_floor)) * gate
+    strength = evidence_strength(ga, strength_floor, strength_ceil) * soft_gate(ga, ga_floor)
 
     ev = await make_evidence(
         store,
@@ -300,6 +299,8 @@ async def _ingest_multi(
 
     nodes: list[EvidenceNode] = []
     for idx, (chunk_text, chunk_emb) in enumerate(zip(unique_chunks, chunk_embs, strict=True)):
+        if float(gates[idx]) < 1e-6:
+            continue
         node = EvidenceNode(
             id=store.generate_node_id(),
             short_id=store.next_short_id(ShortIdPrefix.EVIDENCE),
