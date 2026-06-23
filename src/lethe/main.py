@@ -13,7 +13,6 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Final, Protocol, cast
 
@@ -27,7 +26,6 @@ from lethe.drivers import CoalescingEmbedClient
 from lethe.drivers.browser import BrowserClient
 from lethe.drivers.stt import STTClient
 from lethe.embed.client import HttpEmbedClient
-from lethe.embed.embed_text import reformulate_goal
 from lethe.embed.signals import INITIAL_SIGNALS, IterationSignals
 from lethe.graph.indexes import sync_similar_edges
 from lethe.graph.queries import get_all_edges, get_all_nodes_map
@@ -40,17 +38,17 @@ from lethe.graph.schema import (
     TaskPatch,
     TaskStatus,
 )
-from lethe.graph.store import ImmutableNodeError, NodeNotFoundError
+from lethe.graph.store import GraphStore, ImmutableNodeError, NodeNotFoundError
 from lethe.llm.client import HttpLLMClient, LLMResponseError
+from lethe.llm.embed_text import reformulate_goal
 from lethe.loop.budget_mgr import BudgetManager
-from lethe.loop.iterate import SessionContext, iterate
+from lethe.loop.iterate import SessionDeps, iterate
 from lethe.search import BoundedCrawlProvider, ResearchEngine, SearXNGProvider
 from lethe.tools.executor import IdempotencyStore
 
 if TYPE_CHECKING:
-    from lethe.config.config import Config, Neo4jConfig
+    from lethe.config.config import Config, Neo4jConfig, NliConfig
     from lethe.embed.client import EmbedClient
-    from lethe.graph.store import GraphStore
     from lethe.llm.client import LLMClient
 
 log = logging.getLogger(__name__)
@@ -101,7 +99,11 @@ async def _probe_health(base_url: str) -> bool:
 
 
 async def _finalize_graph(
-    store: GraphStore, embedder: EmbedClient, *, similar_threshold: float
+    store: GraphStore,
+    embedder: EmbedClient,
+    *,
+    similar_threshold: float,
+    nli_config: NliConfig,
 ) -> None:
     """Mark non-terminal tasks DONE, fill missing embeddings, sync SIMILAR_TO.
 
@@ -159,7 +161,11 @@ async def _finalize_graph(
         final_nodes = await get_all_nodes_map(tx)
         final_edges = await get_all_edges(tx)
         await sync_similar_edges(
-            tx, final_nodes, threshold=similar_threshold, typed_edges=final_edges
+            tx,
+            final_nodes,
+            threshold=similar_threshold,
+            typed_edges=final_edges,
+            nli_config=nli_config,
         )
 
 
@@ -182,8 +188,6 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
     )
 
     driver = _connect_neo4j(config.neo4j)
-    from lethe.graph.store import GraphStore
-
     store = GraphStore(driver)
     llm: LLMClient | None = None
     browser: BrowserClient | None = None
@@ -203,6 +207,9 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
         if not await _probe_health(config.llm_server.base_url):
             raise RuntimeError(f"LLM server unreachable at {config.llm_server.base_url}")
         llm = HttpLLMClient(config.llm_server)
+
+        if not await _probe_health(config.nli.base_url):
+            raise RuntimeError(f"NLI server unreachable at {config.nli.base_url}")
 
         await store.clear_session()
 
@@ -271,7 +278,7 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
             ga_floor=config.embed.evidence_ga_floor,
         )
 
-        session_ctx = SessionContext(
+        session_deps = SessionDeps(
             store=store,
             llm=llm,
             embedder=embedder,
@@ -283,8 +290,6 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
                 query_dedup_threshold=config.embed.query_dedup_threshold,
             ),
             research_engine=research_engine,
-            session_pressure=0.0,
-            time_budget_s=config.termination.wall_clock_timeout_s,
         )
 
         prev_signals: IterationSignals = INITIAL_SIGNALS
@@ -302,7 +307,6 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
                 elapsed,
                 root_status,
                 prev_signals,
-                zero_yield_calls=prev_zero_yield,
             )
             if term:
                 log.info(
@@ -315,15 +319,18 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
                 term_reason = term.reason.value
                 break
 
+            remaining_s = max(0.0, config.termination.wall_clock_timeout_s - elapsed)
             result = await iterate(
-                ctx=session_ctx,
+                ctx=session_deps,
                 budget=budget,
                 prev_signals=prev_signals,
                 selection_counts=selection_counts,
                 prev_continuation_note=prev_continuation_note,
                 prev_zero_yield=prev_zero_yield,
+                session_pressure=budget.pressure,
+                time_budget_s=remaining_s,
             )
-            if result.no_ready_tasks:
+            if result is None:
                 log.info(
                     "SESSION_TERMINATE: reason=no_ready_tasks after iter=%d — "
                     "all tasks resolved, nothing left to explore",
@@ -360,13 +367,6 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
                 result.errors,
             )
 
-            remaining_s = max(0.0, config.termination.wall_clock_timeout_s - elapsed)
-            session_ctx = replace(
-                session_ctx,
-                session_pressure=budget.pressure,
-                time_budget_s=remaining_s,
-            )
-
             prev_signals = result.signals
             prev_continuation_note = result.continuation_note
             prev_zero_yield = result.zero_yield_calls
@@ -400,6 +400,7 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
             store,
             embedder,
             similar_threshold=config.embed.similar_to_creation_threshold,
+            nli_config=config.nli,
         )
 
         session_dt = time.perf_counter() - session_t0
