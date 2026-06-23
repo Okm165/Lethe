@@ -5,7 +5,7 @@ scoring. All functions are pure numpy with no side effects.
 Shared algebraic toolkit used by both the agentic loop (iterate.py)
 and the research engine (engine.py) — same math, different config.
 
-Smooth numeric primitives (softplus, clamp01, soft_gate, budget_horizon)
+Smooth numeric primitives (clamp01, soft_gate, budget_horizon)
 live in :mod:`lethe.embed.smooth` — this module imports them.
 
 Output space conventions:
@@ -30,6 +30,20 @@ from numpy.linalg import svd
 from lethe.embed.smooth import clamp01, clamp01_vec, soft_gate
 
 log = logging.getLogger(__name__)
+
+ATTENTION_SOFTMAX_TAU: Final[float] = 10.0
+"""Softmax temperature for attention-weighted aggregations.
+
+Used in attention_weighted_ga and novelty. Higher values sharpen
+attention toward high-scoring items; at τ=10, GA=0.8 vs GA=0.2
+gives e^8 / e^2 ≈ 400:1 attention ratio."""
+
+_PLATEAU_LEVEL_TEMPERATURE: Final[float] = 8.0
+"""Soft-gate temperature for the plateau level boost.
+
+Controls the steepness of the transition around min_level in
+plateau_signal. At 8.0, tanh(8×(x−threshold)) transitions
+from 0 → 1 over ≈0.15 units around the threshold."""
 
 
 def warp_toward_goal(
@@ -92,6 +106,8 @@ def convergence_score(
     """
     if len(weights) != 3:
         raise ValueError(f"convergence_score requires 3 weights, got {len(weights)}")
+    if any(w < 0.0 for w in weights):
+        raise ValueError(f"convergence_score weights must be non-negative, got {weights}")
     w_sum = sum(weights)
     if abs(w_sum - 1.0) > 1e-6:
         raise ValueError(f"convergence_score weights must sum to 1.0, got {w_sum}")
@@ -180,27 +196,26 @@ Eliminates Optional[SharedSVD] from the type system entirely.
 """
 
 
-def top_k_weighted_ga(
+def attention_weighted_ga(
     per_item_ga: np.ndarray,
     weights: np.ndarray,
 ) -> float:
-    """Strength × attention-weighted goal alignment aggregate.
+    """Attention-weighted goal alignment aggregate.
 
     Softmax attention (τ=10) over GA values concentrates weight on
     highest-GA items — C∞ approximation of top-k without discrete
-    boundary. Strength (evidence quality) further modulates contribution.
+    boundary. Weights (e.g. evidence strength) further modulate contribution.
 
-    combined_weight = softmax(τ × ga) × (strength + ε)
+    combined_weight = softmax(τ × ga) × (weight + ε)
     result = Σ(ga × combined_weight) / Σ(combined_weight)
 
-    Epsilon floor on weights ensures continuous fallback: when strengths→0,
+    Epsilon floor ensures continuous fallback: when weights→0 (or all ones),
     combined_w ∝ attention, so result converges to attention-only average.
-    No conditional branch needed.
     """
     n = len(per_item_ga)
     if n == 0:
         return 0.0
-    tau = 10.0
+    tau = ATTENTION_SOFTMAX_TAU
     scaled = tau * per_item_ga
     scaled = scaled - scaled.max()
     attention = np.exp(scaled)
@@ -211,7 +226,7 @@ def top_k_weighted_ga(
 
 def compute_evidence_svd(
     evidence_embs: np.ndarray,
-    min_n: int = 3,
+    min_n: int = 2,
 ) -> SharedSVD:
     """Compute shared SVD of mean-centered evidence matrix.
 
@@ -291,5 +306,5 @@ class ConvergenceTracker:
         variance = sum((x - mean_score) ** 2 for x in recent) / len(recent)
         std = math.sqrt(variance)
         stability = math.exp(-((std / threshold) ** 2))
-        level_boost = soft_gate(mean_score, min_level, temperature=8.0)
+        level_boost = soft_gate(mean_score, min_level, temperature=_PLATEAU_LEVEL_TEMPERATURE)
         return stability * level_boost * data_confidence
