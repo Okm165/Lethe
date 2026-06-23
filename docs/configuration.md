@@ -108,9 +108,9 @@ Controls the smooth [budget pressure](agent-loop.md#budget-management) curve and
 | `max_tokens` | `-1` | `LETHE_MAX_TOKENS` | Token budget (-1 = unlimited) |
 | `wall_clock_timeout_s` | `7200.0` | `LETHE_WALL_CLOCK_TIMEOUT_S` | Wall-clock soft pressure input; 2× OOM is last-resort safety |
 | `budget_alpha` | `4.0` | `LETHE_BUDGET_ALPHA` | Exponential curve steepness |
-| `min_iterations_before_convergence` | `3` | `LETHE_MIN_ITERS_CONVERGENCE` | Minimum iterations before early exit |
+| `min_iterations_before_convergence` | `5` | `LETHE_MIN_ITERS_CONVERGENCE` | Minimum iterations before early exit |
 | `convergence_weight` | `0.3` | `LETHE_CONVERGENCE_WEIGHT` | How much convergence accelerates progress |
-| `convergence_term_threshold` | `0.55` | `LETHE_CONVERGENCE_TERM_THRESHOLD` | Termination potential ψ threshold |
+| `convergence_term_threshold` | `0.82` | `LETHE_CONVERGENCE_TERM_THRESHOLD` | Termination potential ψ threshold |
 | `plateau_window` | `3` | `LETHE_PLATEAU_WINDOW` | Iterations of convergence history for plateau detection |
 | `plateau_std_threshold` | `0.03` | `LETHE_PLATEAU_STD_THRESHOLD` | Std dev threshold for stability detection |
 | `plateau_min_level` | `0.60` | `LETHE_PLATEAU_MIN_LEVEL` | Minimum score for plateau level gate |
@@ -198,7 +198,7 @@ Parameters do not operate in isolation. Several groups interact to produce emerg
 The most common tuning scenario is adjusting how quickly or slowly the agent terminates. Three parameters jointly control this:
 
 - `budget_alpha` (TerminationConfig) shapes the pressure curve. Higher values delay pressure onset but create a steeper ramp near exhaustion. At $\alpha = 4.0$ (default), pressure stays below 20% through the first half of the budget.
-- `convergence_term_threshold` (TerminationConfig) is the $\psi$ gate. Raising it from 0.55 to 0.65 requires either stronger convergence or heavier resource pressure before termination (`LETHE_CONVERGENCE_TERM_THRESHOLD`).
+- `convergence_term_threshold` (TerminationConfig) is the $\psi$ gate. At 0.82 (default), termination requires either strong convergence-plateau or heavy resource pressure (`LETHE_CONVERGENCE_TERM_THRESHOLD`).
 
 These interact multiplicatively through $\psi$: `budget_alpha` controls when pressure appears and `convergence_term_threshold` sets the exit bar. Convergence weights are module-level constants (`CONVERGENCE_WEIGHTS` for the agent loop, `SEARCH_CONVERGENCE_WEIGHTS` for research).
 
@@ -209,7 +209,7 @@ Two parameter groups trade off what evidence the LLM sees each iteration:
 - `ppr_damping` and `ppr_top_k` (ContextConfig) control exploration scope. Lower damping ($< 0.85$) spreads PPR probability more widely, surfacing distant nodes. Higher `ppr_top_k` admits more candidates to scoring. Both increase breadth.
 - `scoring_ga_weight` (ContextConfig) and `adagres_beta_min/max` (ContextConfig) control how candidates are scored and deduplicated. Higher GA weight favors goal-relevant content; higher $\beta$ penalizes redundancy more aggressively. Both increase focus at the expense of breadth.
 
-The entropy-adaptive scoring automatically mediates: when PPR produces a uniform distribution (many equally-reachable nodes), the blend shifts toward structural position; when PPR concentrates on a few nodes, goal alignment dominates.
+The entropy-adaptive scoring automatically mediates: when PPR produces a uniform distribution (high entropy — many equally-reachable nodes), the blend shifts toward goal alignment to compensate for PPR's lack of discrimination; when PPR concentrates on a few nodes (low entropy), PPR dominates because its signal is decisive.
 
 ### Research aggressiveness
 
@@ -217,7 +217,7 @@ The research engine has its own budget and termination, independent of the agent
 
 - Research has no hard page budget — termination is driven purely by convergence algebra and time/session pressure.
 - `max_inflight` (SearchConfig) controls parallelism in the sliding window. Higher values increase throughput but waste more compute on early termination.
-- `termination_psi_threshold` (SearchConfig) at 0.7 is intentionally higher than the agent loop's 0.55 --- research should explore more thoroughly before declaring exhaustion, since web evidence is cheap to acquire.
+- `termination_psi_threshold` (SearchConfig) at 0.7 is intentionally lower than the agent loop's 0.82 --- research terminates faster because each web page is a cheap, independent sample.
 
 The agent loop's `budget_alpha` and current pressure propagate to the research engine as `session_pressure`, which increases research's budget pressure. Late-session research terminates faster even if its own page budget is not exhausted.
 
