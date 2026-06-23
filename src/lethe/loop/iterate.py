@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import time
 from dataclasses import dataclass, field
 from functools import partial
@@ -31,9 +32,8 @@ from lethe.embed.signals import (
     SignalInputs,
     compute_iteration_signals,
 )
-from lethe.embed.smooth import clamp01, soft_gate
 from lethe.embed.spectral import SharedSVD, warp_toward_goal
-from lethe.embed.static_ops import cosine_similarity, unit_vector
+from lethe.embed.static_ops import cosine_similarity, normalize_cosine, unit_vector
 from lethe.graph.indexes import sync_similar_edges
 from lethe.graph.queries import (
     detect_cycles,
@@ -57,6 +57,7 @@ from lethe.graph.schema import (
     TaskNode,
     TaskPatch,
     TaskStatus,
+    estimate_tokens,
 )
 from lethe.llm.client import LLMResponseError, compute_thinking_budget
 from lethe.loop.apply_ops import (
@@ -85,12 +86,12 @@ _ORPHAN_DEPTH_WEIGHT: Final = 1e-4
 
 
 @dataclass(frozen=True, slots=True)
-class SessionContext:
+class SessionDeps:
     """Session-scoped dependencies wired once at bootstrap.
 
-    Groups infrastructure and config needed by ``iterate()``.
-    ``session_pressure`` and ``time_budget_s`` are updated each
-    iteration via ``dataclasses.replace()``.
+    Immutable infrastructure + config needed by ``iterate()``.
+    Per-iteration mutable state (pressure, remaining time) is
+    passed as explicit parameters — not stored here.
     """
 
     store: GraphStore
@@ -102,8 +103,6 @@ class SessionContext:
     goal_query_emb: np.ndarray
     idempotency: IdempotencyStore
     research_engine: ResearchEngine
-    session_pressure: float
-    time_budget_s: float
 
 
 def _batch_task_deficits(
@@ -143,8 +142,8 @@ def _rank_tasks(
     for task in ready_tasks:
         ga = goal_alignment_map.get(task.id, 0.0)
         dw = depth_weights.get(task.id, _ORPHAN_DEPTH_WEIGHT)
-        times = selection_counts.get(task.id, 0)
-        score = task.selection_score(ga, depth_weight=dw, times_selected=times)
+        diminishing = 1.0 / math.sqrt(1.0 + selection_counts.get(task.id, 0))
+        score = ga * dw * diminishing
         scored.append((score, task))
     scored.sort(key=lambda x: -x[0])
     log.debug(
@@ -164,11 +163,11 @@ def _prev_gap_direction(
 ) -> np.ndarray:
     """Extract gap direction from previous iteration's SharedSVD.
 
-    Returns the gap vector scaled by the unexplored fraction so that
-    warp_toward_goal sees the correct magnitude: when 95% of the goal
-    is reconstructed, ||gap|| ≈ 0.22 (= sqrt(0.05)), barely influencing
-    the warp. When the gap is large, ||gap|| ≈ 1.0 and the warp is strong.
-    Degenerate SVD → total_energy=0 → gap_unit=zeros naturally.
+    Returns the gap vector scaled by the unexplored fraction (linear ratio
+    gap_norm/goal_norm) so warp_toward_goal sees the correct magnitude:
+    when 95% of the goal is reconstructed, ||gap|| ≈ 0.05, barely
+    influencing the warp. When the gap is large, ||gap|| ≈ 1.0 and the
+    warp is strong. Degenerate SVD → gap_unit=zeros naturally.
     """
     from lethe.embed.batch_ops import goal_projected_gap
 
@@ -186,7 +185,6 @@ class IterationResult:
     continuation_note: str = ""
     zero_yield_calls: int = 0
     signals: IterationSignals = field(default_factory=IterationSignals)
-    no_ready_tasks: bool = False
     n_tasks: int = 0
     n_tasks_done: int = 0
     n_evidence: int = 0
@@ -199,14 +197,17 @@ class IterationResult:
 
 
 async def iterate(
-    ctx: SessionContext,
+    ctx: SessionDeps,
     budget: BudgetManager,
     prev_signals: IterationSignals,
     selection_counts: Mapping[NodeId, int],
     prev_continuation_note: str = "",
     prev_zero_yield: int = 0,
-) -> IterationResult:
-    """Execute one iteration of the reasoning loop.
+    *,
+    session_pressure: float = 0.0,
+    time_budget_s: float = 0.0,
+) -> IterationResult | None:
+    """Execute one iteration of the reasoning loop. Returns None when no tasks are ready.
 
     Pipeline phases:
       1. **TX1 — select + context**: read graph, run PPR expansion, score
@@ -252,19 +253,22 @@ async def iterate(
                     for nid, n in raw_nodes.items()
                     if not (isinstance(n, EvidenceNode) and n.superseded)
                 }
-                all_edges = await get_all_edges(tx)
+                raw_edges = await get_all_edges(tx)
+                all_edges = tuple(
+                    e for e in raw_edges if e.src in all_nodes and e.tgt in all_nodes
+                )
 
                 step1_dt = time.perf_counter() - iter_t0
                 if not ready_tasks:
                     log.info("No ready tasks — session should terminate")
-                    return _empty_result(root_task_id)
+                    return None
 
                 if root_task_id not in all_nodes:
                     log.error(
                         "ROOT_MISSING: %s not in graph — session corrupted",
                         root_task_id,
                     )
-                    return _empty_result(root_task_id)
+                    return None
                 root_node = all_nodes[root_task_id]
                 assert isinstance(root_node, TaskNode)
                 goal_doc_emb = root_node.embedding
@@ -281,7 +285,7 @@ async def iterate(
                         warped = warp_toward_goal(rt.embedding, goal_doc_emb, pressure, gap_dir)
                         raw_ga = cosine_similarity(warped, goal_query_emb)
                         effective_deficit = max(task_deficits[i], 0.01)
-                        ga_map[rt.id] = clamp01(raw_ga) * effective_deficit
+                        ga_map[rt.id] = normalize_cosine(raw_ga) * effective_deficit
 
                 dw_map = task_depth_weights(all_nodes, root_task_id, edges=all_edges)
                 ranked = _rank_tasks(
@@ -298,71 +302,70 @@ async def iterate(
                     all_nodes,
                     threshold=config.embed.similar_to_creation_threshold,
                     typed_edges=tuple(all_edges),
+                    nli_config=config.nli,
                 )
                 if n_sim_delta:
                     all_edges = await get_all_edges(tx)
 
                 adjacency = await get_adjacency_map(tx)
-
-                candidates = expand(
-                    task,
-                    all_nodes,
-                    adjacency,
-                    goal_query_emb,
-                    config.context,
-                    edges=all_edges,
-                )
-                dep_ids = frozenset(
-                    e.tgt for e in all_edges if e.src == task.id and e.etype == EdgeType.DEPENDS_ON
-                )
-                positioned = compose_context(
-                    candidates,
-                    goal_query_emb,
-                    n_ctx=config.llm_server.n_ctx,
-                    ctx_cfg=config.context,
-                    budget_pressure=pressure,
-                    current_task_id=task.id,
-                    goal_task_id=root_task_id,
-                    dependency_ids=dep_ids,
-                )
-
-                tool_hints = tuple((t.name, t.description) for t in TOOL_DEFS)
-                parent_id = next(
-                    (
-                        e.tgt
-                        for e in all_edges
-                        if e.etype == EdgeType.SUBTASK_OF and e.src == task.id
-                    ),
-                    None,
-                )
-                warn_lines = _build_warn_lines(
-                    task,
-                    all_nodes,
-                    all_edges,
-                    svd,
-                    prev_zero_yield,
-                    parent_id,
-                    convergence=budget.convergence,
-                )
-                is_subtask = parent_id is not None
-                if is_subtask:
-                    goal_desc = f"{task.description}\nRoot goal: {root_node.primary_text}"
-                else:
-                    goal_desc = root_node.primary_text
-                id_to_short: dict[NodeId, ShortId] = {
-                    t.id: t.short_id for t in iter_tasks(all_nodes)
-                }
-                din_read = serialize(
-                    positioned,
-                    warnings=warn_lines,
-                    goal_description=goal_desc,
-                    edges=all_edges,
-                    id_to_short=id_to_short,
-                    tool_hints=tool_hints,
-                    continuation_note=prev_continuation_note,
-                )
                 snapshot = await get_snapshot(tx)
-            # tx1 committed — Neo4j lock released before LLM call
+            # tx committed — Neo4j lock released before CPU-heavy work
+
+            candidates = expand(
+                task,
+                all_nodes,
+                adjacency,
+                goal_query_emb,
+                config.context,
+                edges=all_edges,
+            )
+            dep_ids = frozenset(
+                e.tgt for e in all_edges if e.src == task.id and e.etype == EdgeType.DEPENDS_ON
+            )
+            parent_id = next(
+                (e.tgt for e in all_edges if e.etype == EdgeType.SUBTASK_OF and e.src == task.id),
+                None,
+            )
+            warn_lines = _build_warn_lines(
+                task,
+                all_nodes,
+                all_edges,
+                svd,
+                prev_zero_yield,
+                parent_id,
+            )
+            warn_tokens = estimate_tokens("".join(warn_lines))
+            positioned = compose_context(
+                candidates,
+                goal_query_emb,
+                n_ctx=config.llm_server.n_ctx,
+                ctx_cfg=config.context,
+                budget_pressure=pressure,
+                current_task_id=task.id,
+                goal_task_id=root_task_id,
+                dependency_ids=dep_ids,
+                framing_tokens=config.context.din_framing_tokens + warn_tokens,
+            )
+
+            tool_hints = tuple((t.name, t.description) for t in TOOL_DEFS)
+            is_subtask = parent_id is not None
+            if is_subtask:
+                goal_desc = f"{task.description}\nRoot goal: {root_node.primary_text}"
+            else:
+                goal_desc = root_node.primary_text
+            id_to_short: dict[NodeId, ShortId] = {t.id: t.short_id for t in iter_tasks(all_nodes)}
+            for n in all_nodes.values():
+                if isinstance(n, EvidenceNode) and n.short_id:
+                    id_to_short[n.id] = n.short_id
+            din_read = serialize(
+                positioned,
+                warnings=warn_lines,
+                goal_description=goal_desc,
+                edges=all_edges,
+                id_to_short=id_to_short,
+                tool_hints=tool_hints,
+                continuation_note=prev_continuation_note,
+            )
             break
         except TransientError:
             if _tx_attempt == _TX_RETRIES - 1:
@@ -370,7 +373,7 @@ async def iterate(
             log.warning("NEO4J_TRANSIENT: retry %d/%d", _tx_attempt + 1, _TX_RETRIES)
             await asyncio.sleep(0.5 * (_tx_attempt + 1))
     else:
-        raise AssertionError("unreachable: last TransientError is always re-raised")
+        raise AssertionError("unreachable: last TransientError re-raised above")
     step2_dt = time.perf_counter() - iter_t0 - step1_dt
 
     # === LLM call — no transaction held ===
@@ -474,7 +477,13 @@ async def iterate(
     # Phase 2+3: parallel tool calls + evidence ingest (no write lock held)
     call_result = ApplyResult(0, 0, 0)
     if pending_calls:
-        call_result = await execute_calls_and_ingest(pending_calls, ctx, graph_result)
+        call_result = await execute_calls_and_ingest(
+            pending_calls,
+            ctx,
+            graph_result,
+            session_pressure=session_pressure,
+            time_budget_s=time_budget_s,
+        )
         ops_applied += call_result.ops_applied
 
     apply_op_failures = graph_result.op_failures + call_result.op_failures
@@ -611,16 +620,6 @@ async def _compute_signals(
     return compute_iteration_signals(signal_inputs, prev_signals), all_nodes_post
 
 
-def _empty_result(root_task_id: NodeId) -> IterationResult:
-    """Terminal result when no ready tasks remain or graph is corrupted."""
-    return IterationResult(
-        task_id=root_task_id,
-        ops_applied=0,
-        errors=0,
-        no_ready_tasks=True,
-    )
-
-
 # -- Coverage thresholds for qualitative WARN tags (two-world separation) --
 _COV_WELL: Final = 0.75
 _COV_PARTIAL: Final = 0.4
@@ -638,14 +637,12 @@ def _build_warn_lines(
     svd: SharedSVD,
     prev_zero_yield: int,
     parent_id: NodeId | None,
-    *,
-    convergence: float = 0.0,
 ) -> tuple[str, ...]:
     """Assemble WARN block lines for the LLM prompt.
 
     Provides the LLM with structured context about its subtasks (status,
     qualitative coverage tags), parent goal, dead-end siblings,
-    zero-yield hints, and convergence phase cues. All numeric signals
+    zero-yield hints, and graph-size cues. All numeric signals
     are converted to textual tags (two-world separation).
     """
     lines: list[str] = []
@@ -666,11 +663,9 @@ def _build_warn_lines(
             coverage_tag = ""
             if t.has_embedding and svd_has_energy:
                 cov = float(svd.coverage(t.embedding)[0])
-                w_well = soft_gate(cov, _COV_WELL, temperature=15.0)
-                w_partial = soft_gate(cov, _COV_PARTIAL, temperature=15.0)
-                if w_well > 0.5:
+                if cov >= _COV_WELL:
                     coverage_tag = " [well-covered]"
-                elif w_partial > 0.5:
+                elif cov >= _COV_PARTIAL:
                     coverage_tag = " [partially covered]"
                 elif cov > _COV_SPARSE:
                     coverage_tag = " [sparse]"
@@ -715,20 +710,18 @@ def _build_warn_lines(
         )
     )
     if n_task_evidence >= _SYNTHESIS_HINT_THRESHOLD:
-        lines.append(f'"This task has {n_task_evidence} evidence nodes."')
+        lines.append('"This task has accumulated substantial evidence — consider synthesizing."')
 
     n_total_tasks = sum(1 for n in all_nodes.values() if isinstance(n, TaskNode))
-    n_done_tasks = sum(
-        1 for n in all_nodes.values() if isinstance(n, TaskNode) and n.is_done
-    )
-    n_total_ev = sum(
-        1
-        for n in all_nodes.values()
-        if isinstance(n, EvidenceNode) and not n.superseded
-    )
-    lines.append(
-        f'"Graph state: {n_done_tasks}/{n_total_tasks} tasks done, '
-        f'{n_total_ev} evidence nodes."'
-    )
+    n_done_tasks = sum(1 for n in all_nodes.values() if isinstance(n, TaskNode) and n.is_done)
+    if n_done_tasks == n_total_tasks:
+        progress_tag = "all tasks done"
+    elif n_done_tasks > n_total_tasks // 2:
+        progress_tag = "most tasks done"
+    elif n_done_tasks > 0:
+        progress_tag = "some tasks done"
+    else:
+        progress_tag = "no tasks done yet"
+    lines.append(f'"Graph state: {progress_tag}."')
 
     return tuple(lines)
