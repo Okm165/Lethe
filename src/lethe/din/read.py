@@ -66,7 +66,14 @@ def _build_relationship_index(
     edges: tuple[Edge, ...],
     id_to_short: Mapping[NodeId, ShortId],
 ) -> Mapping[NodeId, list[str]]:
-    """Build per-task relationship lines from edges."""
+    """Build per-node relationship lines from edges.
+
+    Structural edges (SUBTASK_OF, DEPENDS_ON) are always emitted.
+    SIMILAR_TO edges with strong NLI signal (confidence > 0.5) emit
+    >SUPPORTS or >CONTRADICTS annotations between evidence nodes.
+    Edges in the ambiguous zone (contradiction 0.3–0.5) are intentionally
+    silent — the signal is too weak to commit to either tag.
+    """
     rels: dict[NodeId, list[str]] = {}
     for e in edges:
         if e.etype == EdgeType.SUBTASK_OF:
@@ -75,4 +82,17 @@ def _build_relationship_index(
         elif e.etype == EdgeType.DEPENDS_ON:
             dep_sid = id_to_short.get(e.tgt, ShortId("?"))
             rels.setdefault(e.src, []).append(f"  >DEP {dep_sid}")
+        elif e.etype == EdgeType.SIMILAR_TO and e.props.confidence > 0.5:
+            src_sid = id_to_short.get(e.src, ShortId("?"))
+            tgt_sid = id_to_short.get(e.tgt, ShortId("?"))
+            if e.props.support > 0.5 and e.props.contradiction < 0.3:
+                tag = "SUPPORTS"
+            elif e.props.contradiction > 0.5:
+                tag = "CONTRADICTS"
+            else:
+                continue
+            if tgt_sid != ShortId("?"):
+                rels.setdefault(e.src, []).append(f"  >{tag} {tgt_sid}")
+            if src_sid != ShortId("?"):
+                rels.setdefault(e.tgt, []).append(f"  >{tag} {src_sid}")
     return rels
