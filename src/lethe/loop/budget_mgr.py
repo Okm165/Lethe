@@ -35,20 +35,17 @@ log = logging.getLogger(__name__)
 class TerminationReason(Enum):
     """Why the agent loop terminated — logged and included in final status."""
 
-    BUDGET_EXHAUSTED = "budget_exhausted"
     WALL_CLOCK_TIMEOUT = "wall_clock_timeout"
     ROOT_COMPLETE = "root_complete"
     CONVERGENCE = "convergence"
 
 
+@dataclass(frozen=True, slots=True)
 class TerminationResult:
     """Presence means 'should terminate'; callers return None when continuing."""
 
-    __slots__ = ("reason", "details")
-
-    def __init__(self, reason: TerminationReason, details: str) -> None:
-        self.reason = reason
-        self.details = details
+    reason: TerminationReason
+    details: str
 
 
 @dataclass(slots=True)
@@ -63,9 +60,9 @@ class BudgetManager:
     budget_iterations: int
     wall_clock_s: float
     budget_alpha: float = 4.0
-    min_iterations_before_convergence: int = 3
+    min_iterations_before_convergence: int = 5
     convergence_weight: float = 0.3
-    convergence_term_threshold: float = 0.55
+    convergence_term_threshold: float = 0.82
     plateau_window: int = 3
     plateau_std_threshold: float = 0.03
     plateau_min_level: float = 0.60
@@ -110,17 +107,13 @@ class BudgetManager:
         elapsed_s: float,
         root_status: TaskStatus,
         signals: IterationSignals = INITIAL_SIGNALS,
-        zero_yield_calls: int = 0,
     ) -> TerminationResult | None:
         """Single termination authority. All signals flow through psi.
 
-        Token and wall-clock exhaustion feed into pressure_urgency via
-        steep soft_gate — the agent decelerates smoothly instead of
-        hitting a cliff. Only a 2.0x OOM safety cap remains as a hard stop.
-
-        zero_yield_calls: consecutive tool calls that produced no new evidence.
-        Logged for diagnostics; does not affect convergence (zero-yield
-        often reflects transient failures, not evidence exhaustion).
+        Resource exhaustion (iteration count and wall-clock) feeds into
+        pressure_urgency via steep soft_gate — the agent decelerates
+        smoothly instead of hitting a cliff. Only a 2.0x OOM safety cap
+        remains as a hard stop.
         """
         from lethe.graph.schema import TaskStatus as _TS
 
@@ -143,19 +136,16 @@ class BudgetManager:
         self.convergence = clamp01(score)
 
         log.debug(
-            "BUDGET_CHECK: iter=%d progress=%.3f pressure=%.3f conv=%.3f zy=%d",
+            "BUDGET_CHECK: iter=%d progress=%.3f pressure=%.3f conv=%.3f",
             self.iterations_completed,
             self.progress,
             self.pressure,
             self.convergence,
-            zero_yield_calls,
         )
 
-        # Token/clock exhaustion feed into pressure_urgency via steep soft_gate
-        # instead of hard L1 stops — agent decelerates smoothly
-        token_urgency = soft_gate(self.resource_progress, threshold=0.95, temperature=12.0)
+        resource_urgency = soft_gate(self.resource_progress, threshold=0.95, temperature=12.0)
         base_pressure_urgency = soft_gate(self.pressure, threshold=0.85, temperature=8.0)
-        pressure_urgency = clamp01(max(base_pressure_urgency, token_urgency))
+        pressure_urgency = clamp01(max(base_pressure_urgency, resource_urgency))
 
         iter_readiness = soft_gate(
             float(self.iterations_completed),
