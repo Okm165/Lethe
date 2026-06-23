@@ -1,3 +1,17 @@
+# GPU VRAM budget (single AMD GPU, all services share device 0):
+#
+#   Model                                    Weights    KV cache   Total
+#   ─────────────────────────────────────────────────────────────────────
+#   Qwen3.6-27B-UD-Q4_K_XL  (LLM)           ~16.0 GB   ~1.0 GB   ~17.0 GB
+#   Qwen3-Embedding-4B-Q4_K_M (embed)         ~2.5 GB   ~0.1 GB    ~2.6 GB
+#   DeBERTa-v3-large-mnli (NLI, FP16)         ~0.8 GB   ~0.1 GB    ~0.9 GB
+#   ─────────────────────────────────────────────────────────────────────
+#   Total                                                          ~20.5 GB
+#
+#   Fits within 24 GB (RX 7900 XTX) with ~3.5 GB headroom for
+#   batch buffers, fragmentation, and ROCm runtime overhead.
+#   Whisper runs CPU-only (no VRAM).
+
 x-logging: &default-logging
   driver: json-file
   options:
@@ -249,6 +263,37 @@ services:
       start_period: 60s
     logging: *default-logging
 
+  # --- DeBERTa NLI server (ROCm GPU, port 8070) ---
+  nli:
+    build:
+      context: ./config/nli
+    ports:
+      - "127.0.0.1:8070:8070"
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri:/dev/dri
+    group_add:
+      - video
+      - render
+    security_opt:
+      - seccomp=unconfined
+    ipc: host
+    environment:
+      HSA_OVERRIDE_GFX_VERSION: ${HSA_OVERRIDE_GFX_VERSION:-11.0.0}
+      HIP_VISIBLE_DEVICES: "0"
+      ROCR_VISIBLE_DEVICES: "0"
+      NLI_DEVICE: cuda
+    networks:
+      - internal-net
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8070/health || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 15
+      start_period: 90s
+    logging: *default-logging
+
   lethe:
     build: .
     ports:
@@ -261,8 +306,9 @@ services:
       LETHE_CLOAKBROWSER_CDP: ws://cloakbrowser:9222
       LETHE_STT_URL: http://whisper:9095
       LETHE_PROXY_URL: socks5h://proxy-pool:9050
+      LETHE_NLI_URL: http://nli:8070
       LETHE_LOG_LEVEL: DEBUG
-      LETHE_WALL_CLOCK_TIMEOUT_S: "14400"
+      LETHE_WALL_CLOCK_TIMEOUT_S: "7200"
       LETHE_BUDGET_ITERATIONS: "200"
     networks:
       - egress-net
@@ -280,6 +326,10 @@ services:
       cloakbrowser:
         condition: service_healthy
       proxy-pool:
+        condition: service_healthy
+      whisper:
+        condition: service_healthy
+      nli:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:
