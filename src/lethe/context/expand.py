@@ -1,15 +1,18 @@
 """PPR-based context expansion from seed nodes.
 
 First step in context composition: expand -> score_candidates -> pack.
-Computes cosine-weighted Personalized PageRank to expand seed context
-via SIMILAR_TO edges.
+Computes Personalized PageRank to expand seed context via structural
+and SIMILAR_TO edges.
 
-Transition weights: w_ij = exp(tau * cos_ij) / sum_k exp(tau * cos_ik),
-where tau is a temperature parameter (default 3.0). Concentrates
-random walk mass on semantically similar neighbors without hard floors.
+Transition weights: w_ij = exp(tau * k_ij) / sum_k exp(tau * k_ik).
+Structural edges: k_ij = normalize_cosine(cos(emb_i, emb_j)) ∈ [0, 1].
+SIMILAR_TO edges: k_ij = c·h + (1-c)·sim·(1-contra) where
+    h = support·(1-contra). Contradiction penalizes both the NLI
+    term and the cosine fallback (degrades to sim·(1-contra)).
+All transition logits live on [0, 1] for commensurate softmax scales.
 
 Seeds = {task, parent, done children},
-seed weights = goal_alignment(seed, goal)² (squared for focus).
+seed weights = normalize_cosine(ga)² + 0.01.
 """
 
 from __future__ import annotations
@@ -21,7 +24,6 @@ import numpy as np
 
 from lethe.config.config import ContextConfig  # noqa: TCH001
 from lethe.embed.static_ops import cosine_similarity, normalize_cosine
-from lethe.embed.static_ops import cosine_similarity as _goal_alignment
 from lethe.graph.schema import (
     CandidateNode,
     Edge,
@@ -32,8 +34,6 @@ from lethe.graph.schema import (
 )
 
 log = logging.getLogger(__name__)
-
-_SOFTMAX_TAU: float = 3.0
 
 _UNEMBEDDED_SIM: float = 0.5
 """Neutral similarity for transitions involving unembedded nodes.
@@ -52,13 +52,13 @@ def expand(
     ctx_cfg: ContextConfig,
     edges: tuple[Edge, ...] = (),
 ) -> tuple[CandidateNode, ...]:
-    """Expand context from weighted multi-seed set using cosine-weighted PPR.
+    """Expand context from weighted multi-seed set using PPR.
 
-    Transition weight w(i→j) = softmax(tau * cos(emb_i, emb_j)).
-    SIMILAR_TO edges participate with stored similarity as weight.
+    Structural transitions: softmax(tau * cosine(emb_i, emb_j)).
+    SIMILAR_TO transitions: softmax(tau * NLI_kernel) where the
+    NLI kernel degrades to stored similarity when confidence=0.
     Seeds: current task + parent + terminal children (via SUBTASK_OF).
     Each seed weighted by goal_alignment².
-    For graphs with a single node, returns that node directly.
     """
     top_k = ctx_cfg.ppr_top_k
     damping = ctx_cfg.ppr_damping
@@ -86,6 +86,7 @@ def expand(
         all_nodes,
         adjacency,
         edges,
+        tau=ctx_cfg.ppr_softmax_tau,
     )
 
     seed_weights = np.zeros(n)
@@ -137,6 +138,11 @@ def expand(
         )
 
     ranked = np.argsort(-scores)
+    seed_indices = frozenset(idx_map[nid] for nid in seed_ids if nid in idx_map)
+    top_set = set(ranked[:top_k].tolist())
+    top_set.update(seed_indices)
+    final_indices = np.array(sorted(top_set, key=lambda i: -scores[i]))
+
     n_seeds = int(np.sum(seed_weights > 1e-8))
     n_with_emb = sum(1 for nid in node_list if all_nodes[nid].has_embedding)
     top5_scores = [float(scores[ranked[i]]) for i in range(min(5, n))]
@@ -151,7 +157,7 @@ def expand(
     )
     return _build_candidates(
         node_list,
-        ranked[:top_k],
+        final_indices,
         all_nodes,
         scores,
     )
@@ -163,15 +169,19 @@ def _build_weighted_adjacency(
     all_nodes: dict[NodeId, NodeType],
     adjacency: dict[NodeId, tuple[NodeId, ...]],
     edges: tuple[Edge, ...],
-    tau: float = _SOFTMAX_TAU,
+    tau: float,
 ) -> dict[int, tuple[tuple[int, float], ...]]:
-    """Build softmax-normalized cosine-weighted transition table for PPR.
+    """Build softmax-normalized transition table for PPR.
 
     For each node i, transition weights to neighbors are:
-      w_ij = exp(tau * sim_ij) / sum_k exp(tau * sim_ik)
-    where sim_ij is cosine similarity when both embeddings exist, or
-    a neutral constant when embeddings are missing. SIMILAR_TO edges
-    use stored similarity as weight.
+      w_ij = exp(tau * k_ij) / sum_k exp(tau * k_ik)
+
+    Structural edges: k_ij = normalize_cosine(cos(emb_i, emb_j)) ∈ [0, 1].
+    SIMILAR_TO edges: k_ij = c·h + (1-c)·sim·(1-contra) where h = support·(1-contra).
+      Contradiction penalizes both the NLI term and the cosine fallback,
+      so contradicting neighbors are universally suppressed in the walk.
+    Unembedded structural edges: k_ij = 0.5 (neutral).
+    All logits on [0, 1] before softmax for commensurate scales.
     """
     raw: dict[int, dict[int, float]] = {}
 
@@ -185,7 +195,7 @@ def _build_weighted_adjacency(
             node_j = all_nodes[neighbor_id]
             emb_j = node_j.embedding if node_j.has_embedding else None
             if emb_i is not None and emb_j is not None:
-                sim = cosine_similarity(emb_i, emb_j)
+                sim = normalize_cosine(cosine_similarity(emb_i, emb_j))
             else:
                 sim = _UNEMBEDDED_SIM
             neighbors_i = raw.setdefault(i, {})
@@ -198,7 +208,10 @@ def _build_weighted_adjacency(
         ej = idx_map.get(edge.tgt)
         if ei is None or ej is None:
             continue
-        sim = edge.props.similarity if edge.props else 0.5
+        p = edge.props
+        contra_pen = 1.0 - p.contradiction
+        h = p.support * contra_pen
+        sim = p.confidence * h + (1.0 - p.confidence) * p.similarity * contra_pen
         neighbors_i = raw.setdefault(ei, {})
         neighbors_i[ej] = max(neighbors_i.get(ej, 0.0), sim)
         neighbors_j = raw.setdefault(ej, {})
@@ -226,30 +239,38 @@ def _collect_seeds(
     that supported them — critical during composition, where the parent
     needs to see the evidence its children synthesized from.
     """
+    seen: set[NodeId] = {task.id}
     seeds: list[NodeId] = [task.id]
 
     for edge in edges:
-        if edge.src == task.id and edge.etype == EdgeType.SUBTASK_OF and edge.tgt in all_nodes:
+        if (
+            edge.src == task.id
+            and edge.etype == EdgeType.SUBTASK_OF
+            and edge.tgt in all_nodes
+            and edge.tgt not in seen
+        ):
+            seen.add(edge.tgt)
             seeds.append(edge.tgt)
         if edge.tgt == task.id and edge.etype == EdgeType.SUBTASK_OF:
             child = all_nodes.get(edge.src)
-            if isinstance(child, TaskNode) and child.is_terminal:
+            if isinstance(child, TaskNode) and child.is_terminal and edge.src not in seen:
+                seen.add(edge.src)
                 seeds.append(edge.src)
 
     return seeds
 
 
 def _seed_weight(node: NodeType, goal_emb: np.ndarray) -> float:
-    """Compute seed weight as squared goal alignment + constant floor.
+    """Compute seed weight as ga² + 0.01.
 
     Squaring amplifies differentiation between seeds: a seed with GA=0.8
-    gets weight 0.64 vs GA=0.4 getting 0.16 (4x ratio instead of 2x).
-    Constant floor prevents zero-weight seeds from being invisible.
-    Unembedded nodes receive neutral weight from _UNEMBEDDED_SIM².
+    gets weight 0.65 vs GA=0.4 getting 0.17 (≈4x ratio instead of 2x).
+    The additive 0.01 prevents zero-weight seeds from being invisible.
+    Unembedded nodes receive _UNEMBEDDED_SIM² + 0.01.
     """
     if not node.has_embedding or goal_emb.shape[0] == 0:
-        return _UNEMBEDDED_SIM * _UNEMBEDDED_SIM
-    raw_ga = _goal_alignment(node.embedding, goal_emb)
+        return _UNEMBEDDED_SIM * _UNEMBEDDED_SIM + 0.01
+    raw_ga = cosine_similarity(node.embedding, goal_emb)
     ga = normalize_cosine(raw_ga)
     return ga * ga + 0.01
 
