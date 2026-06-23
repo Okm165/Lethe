@@ -22,26 +22,24 @@ from lethe.embed.smooth import clamp01
 from lethe.embed.spectral import (
     EMPTY_SVD,
     SharedSVD,
+    attention_weighted_ga,
     compute_evidence_svd,
-    top_k_weighted_ga,
 )
 from lethe.embed.static_ops import (
     batch_cosine_similarity,
     cosine_similarity,
     normalize_cosine,
+    normalize_cosine_batch,
     unit_vector,
     weighted_centroid,
 )
 from lethe.graph.schema import EMPTY_EMBEDDING, is_empty_embedding
 
 _STABILITY_EMA_ALPHA: Final[float] = 0.3
-"""EMA smoothing factor for stability metric (70% new, 30% prior)."""
+"""EMA smoothing factor for stability metric (30% prior, 70% new)."""
 
 _SVD_MIN_EVIDENCE: Final[int] = 2
 """Minimum evidence items required for SVD computation."""
-
-SYNTHESIS_STRENGTH: Final[float] = 0.9
-"""Evidence strength assigned to SynthesizeOp outputs."""
 
 
 @dataclass(slots=True)
@@ -87,10 +85,6 @@ class EMATracker:
         return tracker
 
 
-def _default_emb() -> np.ndarray:
-    return EMPTY_EMBEDDING
-
-
 @dataclass(frozen=True, slots=True)
 class SignalInputs:
     """All data needed to compute iteration signals.
@@ -115,8 +109,11 @@ class IterationSignals:
     Carries the algebra-world state that drives convergence detection,
     context scoring, and budget pressure. Never serialized to the LLM.
 
-    ``goal_alignment``: cosine similarity of result embedding to goal.
-    ``novelty``: 1 - max similarity to existing evidence subspace.
+    ``goal_alignment``: confidence-gated blend of task GA and
+    attention-weighted evidence GA, ramping from task-only (0 evidence)
+    to max(task, evidence) as evidence count grows.
+    ``novelty``: softmax-attention-weighted similarity distance to
+    existing evidence subspace.
     ``stability_ema``: exponential moving average of inter-iteration
     signal stability. ``shared_svd``: cached SVD of the evidence
     matrix, reused by coverage and deficit computations.
@@ -131,7 +128,7 @@ class IterationSignals:
 
     shared_svd: SharedSVD = field(default_factory=lambda: EMPTY_SVD)
 
-    state_emb: np.ndarray = field(default_factory=_default_emb)
+    state_emb: np.ndarray = field(default_factory=lambda: EMPTY_EMBEDDING)
 
 
 INITIAL_SIGNALS: Final[IterationSignals] = IterationSignals()
@@ -144,17 +141,14 @@ def _compute_state_emb(
 ) -> np.ndarray:
     """Strength-weighted evidence centroid blended with task fallback.
 
-    confidence = 1 - exp(-n_evidence): no evidence → 0, grows → 1.
-    result = normalize((1-conf) × fallback + conf × centroid)
+    confidence = 1 - exp(-n_evidence): no evidence -> 0, grows -> 1.
+    result = normalize((1-conf) * fallback + conf * centroid)
 
-    C∞ in all inputs. Result lives on S^(D-1).
+    Result lives on S^(D-1).
     """
     dim = fallback.shape[0]
     if dim == 0:
-        if evidence_embs.ndim == 2 and evidence_embs.shape[0] > 0:
-            dim = evidence_embs.shape[1]
-        else:
-            return fallback
+        return fallback
 
     n_ev = evidence_embs.shape[0]
     if n_ev > 0 and evidence_embs.ndim == 2 and evidence_embs.shape[1] == dim:
@@ -162,7 +156,7 @@ def _compute_state_emb(
     else:
         centroid = np.zeros(dim, dtype=np.float32)
 
-    fb = unit_vector(fallback) if fallback.shape[0] > 0 else np.zeros(dim, dtype=np.float32)
+    fb = unit_vector(fallback)
     confidence = 1.0 - math.exp(-float(n_ev))
     blended = (1.0 - confidence) * fb + confidence * centroid
     norm = float(np.linalg.norm(blended))
@@ -179,9 +173,9 @@ def compute_iteration_signals(
     tanh) with structural dimension guards for empty arrays.
 
     Signal pipeline:
-      SharedSVD → reconstruction error
+      SharedSVD for downstream coverage/deficit
       state_emb → stability (EMA, affine cos → [0,1])
-      GA blend → max(task_ga, evidence_ga) × confidence ramp
+      GA blend → task_ga + conf × (max(task_ga, ev_ga) - task_ga)
     """
     if is_empty_embedding(inputs.task_emb) or is_empty_embedding(inputs.goal_emb):
         task_ga_n = 0.0
@@ -191,13 +185,8 @@ def compute_iteration_signals(
     n_ev = inputs.evidence_embs.shape[0]
     if n_ev >= 1 and inputs.goal_emb.shape[0] > 0:
         raw_cos = batch_cosine_similarity(inputs.evidence_embs, inputs.goal_emb)
-        per_ev_ga = 0.5 * (1.0 + raw_cos)  # float array, no clamp needed for top-k
-        w = (
-            inputs.evidence_strengths[:n_ev]
-            if inputs.evidence_strengths.shape[0] >= n_ev
-            else np.ones(n_ev, dtype=np.float32)
-        )
-        ev_ga_n = clamp01(top_k_weighted_ga(per_ev_ga, w))
+        per_ev_ga = normalize_cosine_batch(raw_cos)
+        ev_ga_n = attention_weighted_ga(per_ev_ga, inputs.evidence_strengths[:n_ev])
     else:
         ev_ga_n = 0.0
     ga_conf = 1.0 - math.exp(-float(n_ev))
