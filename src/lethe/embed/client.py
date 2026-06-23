@@ -139,6 +139,9 @@ class HttpEmbedClient:
             raise ValueError(
                 f"Embed batch shape mismatch: expected {len(texts)} rows, got {result.shape[0]}"
             )
+        expected_dim = self._config.model_dimensions
+        if result.shape[1] != expected_dim:
+            raise ValueError(f"Embed dim mismatch: expected {expected_dim}, got {result.shape[1]}")
         return result
 
     async def _split_to_singles(
@@ -166,7 +169,10 @@ class HttpEmbedClient:
                 json={"input": [text], "model": "default"},
             )
             resp.raise_for_status()
-            vec = np.array(resp.json()["data"][0]["embedding"], dtype=np.float32)
+            data = resp.json().get("data")
+            if not data or "embedding" not in data[0]:
+                raise ValueError(f"Malformed embed response for text len={len(text)}")
+            vec = np.array(data[0]["embedding"], dtype=np.float32)
             result: np.ndarray = _normalize(vec.reshape(1, -1))[0]
             return result
         chunks = chunk_page(text, max_chars=_MAX_SINGLE_CHARS)

@@ -18,6 +18,8 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
+import httpx
+
 if TYPE_CHECKING:
     import numpy as np
 
@@ -127,6 +129,10 @@ class CoalescingEmbedClient:
         async with self._sem:
             texts = [it.text for it in items]
             vecs = await self._inner.embed_batch(texts)
+        if len(vecs) != len(items):
+            raise ValueError(
+                f"Embed batch length mismatch: expected {len(items)}, got {len(vecs)}"
+            )
         for i, item in enumerate(items):
             if not item.future.done():
                 item.future.set_result(vecs[i])
@@ -138,7 +144,7 @@ class CoalescingEmbedClient:
                 vec = await self._inner.embed_doc(item.text)
             if not item.future.done():
                 item.future.set_result(vec)
-        except Exception as exc:
+        except (OSError, httpx.HTTPError, ValueError) as exc:
             if not item.future.done():
                 item.future.set_exception(exc)
 
@@ -166,7 +172,7 @@ class CoalescingEmbedClient:
             for i, item in enumerate(batch):
                 if not item.future.done():
                     item.future.set_result(vecs[i])
-        except Exception as exc:
+        except (OSError, httpx.HTTPError, ValueError) as exc:
             log.warning(
                 "EMBED_QUERY_BATCH_FAIL: n=%d err=%s(%s)", len(batch), type(exc).__name__, exc
             )
