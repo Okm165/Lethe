@@ -319,7 +319,7 @@ The `GET /v1/models` and `GET /health` endpoints are always available regardless
 | Research returns no evidence | SearXNG or CloakBrowser not reachable | `curl http://localhost:8888/search?q=test&format=json` to test SearXNG; check CloakBrowser logs for CDP errors |
 | PDF content missing from evidence | CloakBrowser attempting to render PDFs in Chrome viewer | Verify `BrowserClient` direct-HTTP PDF path is working; check the page URL is a valid PDF |
 | Video transcription absent | whisper service not running or unreachable | Expected if whisper is slow to start; text-based research continues. Check `docker compose logs whisper` |
-| Session terminates after 1--2 iterations | Convergence threshold too low or minimum iterations too low | Raise `convergence_term_threshold` (default 0.55; no env var --- edit `config/config.py`) or raise `LETHE_MIN_ITERS_CONVERGENCE`; check if the question is too narrow |
+| Session terminates after 1--2 iterations | Convergence threshold too low or minimum iterations too low | Raise `convergence_term_threshold` (default 0.82) via `LETHE_CONVERGENCE_TERM_THRESHOLD` or raise `LETHE_MIN_ITERS_CONVERGENCE` (default 5); check if the question is too narrow |
 
 For GPU compatibility beyond AMD ROCm, rebuild the llama.cpp images with
 the appropriate backend (`CUDA`, `Vulkan`, `Metal`). The `HSA_OVERRIDE_GFX_VERSION`

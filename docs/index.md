@@ -150,7 +150,7 @@ A concrete walkthrough of one session, from question to answer:
 5. **Termination** --- At the start of each iteration, the termination
    potential $\psi$ (a complement-product of convergence and resource
    pressure, ranging from 0 to 1) is evaluated from the *previous*
-   iteration's signals. When $\psi$ exceeds the threshold (0.55), or hard
+   iteration's signals. When $\psi$ exceeds the threshold (0.82), or hard
    budget limits are reached, the loop exits.
 
 6. **Assembly** --- The `compose/` module collects completed task results via

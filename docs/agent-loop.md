@@ -213,7 +213,7 @@ where:
 - **iter_readiness** = $\text{soft\_gate}(\text{iterations}, \text{min\_iters} - 0.5,\ T{=}4)$ --- ramps from 0 to 1 as iterations approach the minimum threshold
 - **pressure_urgency** = $\text{clamp}_{01}(\text{smooth\_max}(\text{soft\_gate}(\text{pressure}, 0.85,\ T{=}8), \text{soft\_gate}(\text{resource\_progress}, 0.95,\ T{=}12)))$
 
-Termination occurs when $\psi > \text{threshold}$ (default 0.55). The
+Termination occurs when $\psi > \text{threshold}$ (default 0.82). The
 complement-product form ensures that *either* strong convergence *or* heavy
 pressure can trigger termination, but neither alone at moderate levels.
 
