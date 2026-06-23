@@ -49,7 +49,11 @@ def _require_dict(val: object, context: str) -> JsonDict:
 
 
 class LLMResponseError(Exception):
-    """LLM returned an unparseable or empty response."""
+    """LLM returned an unparseable, empty, or structurally invalid response.
+
+    Raised during HTTP call retries and response parsing. Callers typically
+    catch alongside ``httpx.HTTPError`` for unified error handling.
+    """
 
 
 @dataclass(frozen=True, slots=True)
@@ -199,34 +203,44 @@ def _extract_braced(text: str) -> str:
     return text
 
 
-def parse_llm_json(data: object, enable_thinking: bool) -> LLMResponse:
-    """Parse llama.cpp /v1/chat/completions response into LLMResponse."""
+def _parse_content(data: object) -> tuple[str, str, int, int]:
+    """Extract raw fields from llama.cpp /v1/chat/completions JSON.
+
+    Returns (content, reasoning, prompt_tokens, completion_tokens).
+    """
     root = _require_dict(data, "LLM response root")
     raw_choices = root.get("choices")
     if not isinstance(raw_choices, list) or not raw_choices:
         raise LLMResponseError("LLM returned no choices")
     first = _require_dict(raw_choices[0], "LLM choice")
     msg = _require_dict(first.get("message"), "LLM message")
-    raw_content = _str_val(msg, "content")
+    content = _str_val(msg, "content")
     reasoning = _str_val(msg, "reasoning_content")
-
-    if enable_thinking:
-        _, response_text = _extract_response(raw_content, reasoning)
-    else:
-        response_text = _strip_think_tags(raw_content or reasoning)
-
     usage = (
         _require_dict(root.get("usage"), "usage")
         if isinstance(root.get("usage"), dict)
         else _EMPTY_JSON
     )
-    prompt_tokens = _int_val(usage, "prompt_tokens")
-    completion_tokens = _int_val(usage, "completion_tokens")
-    return LLMResponse(
-        response_text=response_text,
-        prompt_tokens=prompt_tokens,
-        completion_tokens=completion_tokens,
+    return (
+        content,
+        reasoning,
+        _int_val(usage, "prompt_tokens"),
+        _int_val(usage, "completion_tokens"),
     )
+
+
+def parse_reasoning_response(data: object) -> LLMResponse:
+    """Parse a reasoning (thinking-enabled) LLM response — extracts JSON body."""
+    content, reasoning, pt, ct = _parse_content(data)
+    _, response_text = _extract_response(content, reasoning)
+    return LLMResponse(response_text=response_text, prompt_tokens=pt, completion_tokens=ct)
+
+
+def parse_text_response(data: object) -> LLMResponse:
+    """Parse a non-thinking LLM response — strips think tags, returns raw text."""
+    content, reasoning, pt, ct = _parse_content(data)
+    response_text = _strip_think_tags(content or reasoning)
+    return LLMResponse(response_text=response_text, prompt_tokens=pt, completion_tokens=ct)
 
 
 @dataclass(frozen=True, slots=True)
@@ -285,6 +299,21 @@ class HttpLLMClient:
         )
         self._sem = asyncio.Semaphore(config.max_concurrent)
 
+    def _build_payload(self, system: str, user: str) -> JsonDict:
+        """Build the llama.cpp /v1/chat/completions request payload."""
+        return {
+            "messages": [
+                {"role": "system", "content": system},
+                {"role": "user", "content": user},
+            ],
+            "temperature": self._config.temperature,
+            "top_k": self._config.top_k,
+            "top_p": self._config.top_p,
+            "presence_penalty": self._config.presence_penalty,
+            "max_tokens": -1,
+            "cache_prompt": True,
+        }
+
     async def complete(
         self,
         system: str,
@@ -292,7 +321,18 @@ class HttpLLMClient:
         thinking_budget: int,
     ) -> LLMResponse:
         """Send a reasoning request with thinking budget."""
-        return await self._call(system, user, thinking_budget, enable_thinking=True)
+        payload = self._build_payload(system, user)
+        if thinking_budget > 0:
+            payload["chat_template_kwargs"] = {
+                "enable_thinking": True,
+                "thinking_budget": thinking_budget,
+            }
+        async with self._sem:
+            data = await self._http_call(payload)
+        result = parse_reasoning_response(data)
+        if not result.response_text.strip():
+            raise LLMResponseError("LLM returned empty response")
+        return result
 
     async def complete_no_think(
         self,
@@ -300,7 +340,14 @@ class HttpLLMClient:
         user: str,
     ) -> LLMResponse:
         """Send a request with thinking disabled (embed_text, goal reformulation)."""
-        return await self._call(system, user, thinking_budget=0, enable_thinking=False)
+        payload = self._build_payload(system, user)
+        payload["chat_template_kwargs"] = {"enable_thinking": False}
+        async with self._sem:
+            data = await self._http_call(payload)
+        result = parse_text_response(data)
+        if not result.response_text.strip():
+            raise LLMResponseError("LLM returned empty response")
+        return result
 
     async def complete_structured(
         self,
@@ -410,47 +457,8 @@ class HttpLLMClient:
             repaired=False,
         )
 
-    async def _call(
-        self,
-        system: str,
-        user: str,
-        thinking_budget: int,
-        *,
-        enable_thinking: bool = True,
-    ) -> LLMResponse:
-        async with self._sem:
-            return await self._call_inner(
-                system, user, thinking_budget, enable_thinking=enable_thinking
-            )
-
-    async def _call_inner(
-        self,
-        system: str,
-        user: str,
-        thinking_budget: int,
-        *,
-        enable_thinking: bool = True,
-    ) -> LLMResponse:
-        payload: JsonDict = {
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user},
-            ],
-            "temperature": self._config.temperature,
-            "top_k": self._config.top_k,
-            "top_p": self._config.top_p,
-            "presence_penalty": self._config.presence_penalty,
-            "max_tokens": -1,
-            "cache_prompt": True,
-        }
-        if not enable_thinking:
-            payload["chat_template_kwargs"] = {"enable_thinking": False}
-        elif thinking_budget > 0:
-            payload["chat_template_kwargs"] = {
-                "enable_thinking": True,
-                "thinking_budget": thinking_budget,
-            }
-
+    async def _http_call(self, payload: JsonDict) -> object:
+        """POST to llama.cpp with retry. Returns parsed JSON response."""
         max_retries = self._config.max_http_retries
         base_delay = self._config.http_retry_base_s
         last_exc: Exception = LLMResponseError("no attempts made")
@@ -460,13 +468,9 @@ class HttpLLMClient:
                 response = await self._client.post("/v1/chat/completions", json=payload)
                 response.raise_for_status()
                 try:
-                    data = response.json()
+                    return response.json()
                 except json.JSONDecodeError as exc:
                     raise LLMResponseError(f"LLM returned non-JSON body: {exc}") from exc
-                result = parse_llm_json(data, enable_thinking)
-                if not result.response_text.strip():
-                    raise LLMResponseError("LLM returned empty response")
-                return result
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code == 400:
                     raise LLMResponseError(
