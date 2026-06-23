@@ -174,10 +174,7 @@ class _SelectedEmbeddings:
         if not candidate.node.has_embedding:
             return
         emb = candidate.node.embedding
-        norm = float(np.linalg.norm(emb))
-        if norm < 1e-8:
-            return
-        self._rows.append(emb / norm)
+        self._rows.append(emb / float(np.linalg.norm(emb)))
         self._matrix = EMPTY_EMBEDDING_2D
 
     @property
@@ -252,11 +249,8 @@ def _batch_incremental_mig(
     for i, (candidate, _) in enumerate(remaining):
         if not candidate.node.has_embedding:
             continue
-        emb = candidate.node.embedding
-        if float(np.linalg.norm(emb)) < 1e-8:
-            continue
         embedded_indices.append(i)
-        embedded_rows.append(emb)
+        embedded_rows.append(candidate.node.embedding)
 
     if not embedded_indices:
         return [float(x) for x in mig]
@@ -264,7 +258,7 @@ def _batch_incremental_mig(
     emb_stack = np.stack(embedded_rows)
     norms = np.maximum(np.linalg.norm(emb_stack, axis=1, keepdims=True), 1e-8)
     normed = emb_stack / norms
-    sims = selected_matrix @ normed.T
+    sims = np.clip(selected_matrix @ normed.T, -1.0, 1.0)
     max_redund = np.maximum(sims.max(axis=0), 0.0)
     for j, i in enumerate(embedded_indices):
         mig[i] = remaining[i][1] * (1.0 - beta * max_redund[j])
