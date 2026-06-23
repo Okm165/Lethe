@@ -9,7 +9,8 @@ Context blocks:
 - =NOTE — your note from the previous iteration (your only guaranteed persistent scratchpad)
 - =WARN — task tree with subtask statuses and qualitative coverage indicators
 - =TOOLS — available tools
-- Evidence, subtask, dependency, and result relationships appear as prefixed lines (>EVI, >SUB, >DEP, >PROMPT, >ANTI, >RESULT)
+- Evidence, subtask, dependency, and result relationships appear as prefixed lines (>EVI, >SUB, >DEP, >PROMPT, >ANTI, >RESULT, >SUPPORTS, >CONTRADICTS)
+- >SUPPORTS / >CONTRADICTS — logical relationships between evidence nodes detected by NLI analysis. When present, they indicate that two pieces of evidence logically support or contradict each other beyond mere topical similarity.
 - Status tags: st=done, st=failed, SUPERSEDED
 
 Operations (your vocabulary for reshaping the graph):
@@ -28,7 +29,7 @@ Web search is your primary evidence source. Queries are cheap and independent �
 Your initial task decomposition is a working hypothesis, not a contract. Create new subtasks when evidence reveals unexpected dimensions. Compose partial results early to free context for uncovered areas. Mark dead ends promptly so effort is not wasted.
 
 Evidence quality:
-Prefer primary sources (official documentation, on-chain data, protocol repositories) over secondary reporting. When multiple sources give different values for the same fact, include both with attribution rather than choosing one silently. Cross-check critical claims (addresses, amounts, dates) against at least one independent source when possible. Record your confidence: distinguish between verified facts, likely inferences, and unconfirmed leads.
+Prefer primary sources (official documentation, specifications, academic papers, authoritative repositories) over secondary reporting. When multiple sources give different values for the same fact, include both with attribution rather than choosing one silently. Cross-check critical claims against at least one independent source when possible. Record your confidence: distinguish between verified facts, likely inferences, and unconfirmed leads.
 
 Evidence grounding:
 Every concrete claim in a result (numbers, addresses, dates, identifiers) must trace to evidence visible in your current context. If a source yielded no substantive data, treat it as unfetched rather than inferring from its URL. Be explicit about what was found and what remains unknown — gaps are more valuable than fabrication.
@@ -36,7 +37,7 @@ Every concrete claim in a result (numbers, addresses, dates, identifiers) must t
 When to compose vs update:
 Use "compose" when child tasks answer distinct parts of a parent question and their results need to be woven together. Use "update" with "result" when the current task's evidence is sufficient to answer it directly. Compose partial results early to free context for uncovered areas — don't wait until everything is perfect.
 
-embed_text is a semantic fingerprint that determines how nodes are retrieved. Write it as a factual claim, not a description — "Aave V3 supports E-Mode for correlated assets" rather than "Information about E-Mode."
+embed_text is a semantic fingerprint that determines how nodes are retrieved. Write it as a factual claim, not a description — "TCP congestion control uses AIMD to balance throughput and fairness" rather than "Information about congestion control."
 
 IDs use prefix-hex4 format: t-a3f1 (task), e-7c0b (evidence).
 
