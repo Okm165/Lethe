@@ -8,6 +8,8 @@ by regex heuristics here.
 
 from __future__ import annotations
 
+import logging
+
 from lxml import etree
 from trafilatura import baseline, html2txt
 from trafilatura import extract as traf_extract
@@ -15,13 +17,27 @@ from trafilatura import extract as traf_extract
 from lethe.chunk import chunk_page
 from lethe.search.adapters import EMPTY_FETCH, FetchResult
 
+log = logging.getLogger(__name__)
+_MAX_HTML_BYTES: int = 2_000_000
+
 
 def process_page(url: str, html: str) -> FetchResult:
     """Extract content from rendered HTML. CloakBrowser already executed JS.
 
     Falls back through trafilatura → baseline → html2txt. Content relevance
     is judged by goal-alignment scoring after embedding, not here.
+    Truncates HTML > 2 MB to prevent lxml/trafilatura memory spikes.
     """
+    try:
+        return _extract(url, html)
+    except Exception as exc:
+        log.debug("HTML_EXTRACT_FAIL: url=%s %s(%s)", url[:80], type(exc).__name__, str(exc)[:100])
+        return EMPTY_FETCH
+
+
+def _extract(url: str, html: str) -> FetchResult:
+    if len(html) > _MAX_HTML_BYTES:
+        html = html[:_MAX_HTML_BYTES]
     md = traf_extract(
         html,
         output_format="markdown",
