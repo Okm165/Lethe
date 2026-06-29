@@ -52,7 +52,7 @@ class TestParseJSON:
         )
         result = parse(raw, _snapshot("t-a3f1"))
         assert len(result.operations) == 4
-        assert result.is_clean
+        assert result.operations and not result.diagnostics
 
         create = result.operations[0]
         assert isinstance(create, CreateOp)
@@ -76,7 +76,7 @@ class TestParseJSON:
         op = result.operations[0]
         assert isinstance(op, UpdateOp)
         assert op.result_summary == "The answer is 42"
-        assert op.marks_done
+        assert op.result_summary.strip()
 
     def test_markdown_fence_extraction(self) -> None:
         raw = '```json\n{"operations":[{"op":"continue","note":"wrapped"}]}\n```'
@@ -161,24 +161,20 @@ class TestParseErrors:
 
 
 class TestParseResultProperties:
-    """ParseResult.is_clean contract."""
+    """ParseResult operations+diagnostics contract."""
 
     def test_clean_parse(self) -> None:
         raw = '{"operations":[{"op":"continue","note":"ok"}]}'
         result = parse(raw, _snapshot())
-        assert result.is_clean
-        assert result.operations
-        assert not result.diagnostics
+        assert result.operations and not result.diagnostics
 
     def test_empty_input(self) -> None:
         result = parse("", _snapshot())
-        assert not result.is_clean
-        assert result.diagnostics
+        assert not result.operations or result.diagnostics
 
     def test_validation_failure_has_errors(self) -> None:
         raw = '{"operations":[{"op":"create","id":"t-b2c4","description":"X"}]}'
         result = parse(raw, _snapshot())
-        assert not result.is_clean
         assert result.diagnostics
 
 

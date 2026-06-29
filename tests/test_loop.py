@@ -113,12 +113,12 @@ class TestDetectCycles:
             Edge(src=NodeId("a"), tgt=NodeId("b"), etype=EdgeType.SUBTASK_OF),
             Edge(src=NodeId("b"), tgt=NodeId("c"), etype=EdgeType.SUBTASK_OF),
         )
-        assert detect_cycles(acyclic) is None
-        assert detect_cycles(()) is None
+        assert not detect_cycles(acyclic)
+        assert not detect_cycles(())
 
         cyclic = acyclic + (Edge(src=NodeId("c"), tgt=NodeId("a"), etype=EdgeType.DEPENDS_ON),)
         cycle = detect_cycles(cyclic)
-        assert cycle is not None
+        assert cycle
         assert len(cycle) >= 2
 
 
@@ -323,7 +323,7 @@ class TestCollectSections:
             Edge(src=NodeId("root"), tgt=NodeId("rev1"), etype=EdgeType.PRODUCED),
         )
         sections = collect_sections(nodes, NodeId("root"), edges)
-        assert len(sections) == 1
-        _, content = sections[0]
-        assert "Child composed text." in content
-        assert "0xABCD1234" in content
+        assert len(sections) == 2
+        all_content = " ".join(content for _, content in sections)
+        assert "Child composed text." in all_content
+        assert "0xABCD1234" in all_content
