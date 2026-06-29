@@ -72,7 +72,7 @@ flowchart TB
 | Parameter | Default | Env var | Description |
 |---|---|---|---|
 | `base_url` | `http://127.0.0.1:8080` | `LETHE_LLM_URL` | llama.cpp reasoning server |
-| `n_ctx` | `32768` | `LETHE_LLM_N_CTX` | Context window (must match `--ctx-size`) |
+| `n_ctx` | `49152` | `LETHE_LLM_N_CTX` | Context window (must match `--ctx-size` or `--max-model-len`) |
 | `temperature` | `0.6` | `LETHE_LLM_TEMPERATURE` | Sampling temperature |
 | `top_k` | `20` | `LETHE_LLM_TOP_K` | Top-k token candidates |
 | `top_p` | `0.95` | `LETHE_LLM_TOP_P` | Nucleus sampling threshold |
@@ -81,7 +81,7 @@ flowchart TB
 | `timeout_s` | `1200.0` | `LETHE_LLM_TIMEOUT_S` | Per-completion wall-clock timeout |
 | `max_http_retries` | `2` | --- | Retries on HTTP errors |
 | `http_retry_base_s` | `1.0` | --- | Exponential backoff base for repair retries |
-| `max_concurrent` | `1` | `LETHE_LLM_MAX_CONCURRENT` | Concurrent prompt slots (1 for llama.cpp) |
+| `max_concurrent` | `1` | `LETHE_LLM_MAX_CONCURRENT` | Concurrent prompt slots |
 
 ### SearXNGConfig
 
@@ -122,8 +122,8 @@ The budget curve \(c(t) = (e^{\alpha t} - 1)/(e^{\alpha} - 1)\) shapes pressure 
 
 | Parameter | Default | Env var | Description |
 |---|---|---|---|
-| `min_tokens` | `8192` | `LETHE_THINKING_MIN_TOKENS` | Floor for thinking budget under high pressure |
-| `max_tokens` | `28672` | `LETHE_THINKING_MAX_TOKENS` | Ceiling at zero pressure |
+| `min_tokens` | `6144` | `LETHE_THINKING_MIN_TOKENS` | Floor for thinking budget under high pressure |
+| `max_tokens` | `12288` | `LETHE_THINKING_MAX_TOKENS` | Ceiling at zero pressure |
 
 Thinking budget is interpolated between min and max based on novelty, then reduced by budget pressure via `BudgetManager.adjust_thinking_budget`.
 
@@ -135,9 +135,9 @@ The quantitative control plane ([Embedding Algebra](embedding-algebra.md)). The 
 
 | Parameter | Default | Env var | Description |
 |---|---|---|---|
-| `similar_to_creation_threshold` | `0.92` | `LETHE_SIMILAR_TO_THRESHOLD` | Cosine sim for [SIMILAR_TO](graph-memory.md#similar_to-synchronization) edges |
+| `similar_to_creation_threshold` | `0.55` | `LETHE_SIMILAR_TO_THRESHOLD` | Cosine sim for cross-parent [SIMILAR_TO](graph-memory.md#similar_to-synchronization) edges |
 | `stability_ema_alpha` | `0.3` | --- | EMA smoothing for stability |
-| `evidence_ga_floor` | `0.40` | `LETHE_EVIDENCE_GA_FLOOR` | Soft-gate midpoint for evidence strength mapping |
+| `evidence_ga_floor` | `0.55` | `LETHE_EVIDENCE_GA_FLOOR` | Soft-gate midpoint for evidence strength mapping |
 | `semantic_dedup_threshold` | `0.95` | `LETHE_SEMANTIC_DEDUP_THRESHOLD` | Cosine sim for evidence dedup |
 | `query_dedup_threshold` | `0.92` | `LETHE_QUERY_DEDUP_THRESHOLD` | Cosine sim for query caching |
 | `strength_floor` | `0.30` | `LETHE_STRENGTH_FLOOR` | Lower bound of GA-to-strength map |
@@ -171,7 +171,7 @@ Controls the continuous zero-LLM web research pipeline: discover URLs via SearXN
 
 | Parameter | Default | Env var | Description |
 |---|---|---|---|
-| `max_inflight` | `4` | `LETHE_SEARCH_MAX_INFLIGHT` | Concurrent fetch+embed coroutines in the sliding window |
+| `max_inflight` | `8` | `LETHE_SEARCH_MAX_INFLIGHT` | Concurrent fetch+embed coroutines in the sliding window |
 | `budget_alpha` | `5.0` | `LETHE_SEARCH_BUDGET_ALPHA` | Time-pressure curve steepness |
 | `convergence_window` | `12` | `LETHE_SEARCH_CONVERGENCE_WINDOW` | Pages of score history for plateau detection |
 | `convergence_min_level` | `0.35` | `LETHE_SEARCH_CONVERGENCE_MIN_LEVEL` | Plateau level-gate floor (below natural ~0.5-0.7 plateau so it can fire) |
@@ -182,8 +182,8 @@ Controls the continuous zero-LLM web research pipeline: discover URLs via SearXN
 | Parameter | Default | Env var | Description |
 |---|---|---|---|
 | `cdp_endpoint` | `http://cloakbrowser:9222` | `LETHE_CLOAKBROWSER_CDP` | CloakBrowser CDP endpoint |
-| `page_timeout_ms` | `60000` | `LETHE_PAGE_TIMEOUT_MS` | Page render timeout (Tor-calibrated) |
-| `max_concurrent` | `16` | `LETHE_BROWSER_MAX_CONCURRENT` | Maximum concurrent browser tabs |
+| `page_timeout_ms` | `90000` | `LETHE_PAGE_TIMEOUT_MS` | Page render timeout (Tor-calibrated) |
+| `max_concurrent` | `8` | `LETHE_BROWSER_MAX_CONCURRENT` | Maximum concurrent browser tabs |
 | `stt_url` | `http://whisper:9095` | `LETHE_STT_URL` | whisper.cpp endpoint |
 | `stt_timeout_s` | `120.0` | `LETHE_STT_TIMEOUT_S` | Transcription timeout |
 | `stt_language` | `""` | `LETHE_STT_LANGUAGE` | Language code (empty = auto-detect) |
@@ -227,7 +227,7 @@ Three thresholds form a pipeline that filters what enters the graph:
 
 - `evidence_ga_floor` (EmbedConfig, 0.40) --- the soft-gate midpoint for evidence scoring. Chunks with GA well below this receive near-zero strength but are not dropped.
 - `semantic_dedup_threshold` (EmbedConfig, 0.95) --- chunks semantically similar to existing evidence are skipped. Lowering this aggressively deduplicates but risks discarding complementary findings.
-- `similar_to_creation_threshold` (EmbedConfig, 0.92) --- controls the density of the semantic graph. Lower values create more `SIMILAR_TO` edges, giving PPR more cross-topic paths but risking clique saturation.
+- `similar_to_creation_threshold` (EmbedConfig, 0.55) --- controls the density of the semantic graph. Lower values create more `SIMILAR_TO` edges, giving PPR more cross-topic paths but risking clique saturation.
 
 These three should move together. If you lower `evidence_ga_floor` (admitting more evidence), you may want to raise `semantic_dedup_threshold` to compensate for the increased volume.
 

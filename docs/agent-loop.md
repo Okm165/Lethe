@@ -49,13 +49,12 @@ Each ready task is scored through a multi-factor pipeline (using signals from th
    via [geodesic interpolation](embedding-algebra.md#warp-toward-goal),
    controlled by budget pressure and the previous iteration's gap direction.
 
-2. **Goal alignment + lift** --- Cosine similarity of the warped embedding against the
-   goal query embedding, plus a floor lift that prevents near-zero GA from
-   eliminating valid tasks: `lift = (1 - soft_gate(GA, floor)) * floor`.
+2. **Goal alignment** --- Cosine similarity of the warped embedding against the
+   goal query embedding, mapped to \[0,1\] via `normalize_cosine`.
 
-3. **Evidence deficit** --- `smooth_max(1 - SVD_coverage, 0.01)` multiplies
-   the lifted GA. Tasks with insufficient evidence score higher. The
-   `smooth_max` with 0.01 prevents zero-deficit degeneracy when all tasks
+3. **Evidence deficit** --- `max(1 - SVD_coverage, 0.01)` multiplies
+   the GA. Tasks with insufficient evidence score higher. The
+   0.01 floor prevents zero-deficit degeneracy when all tasks
    are well-covered.
 
 4. **Ranking** --- `TaskNode.selection_score()` combines these factors:
@@ -175,11 +174,11 @@ The iteration cycle above produces signals; the budget manager consumes them to 
 
 ### Resource Progress
 
-Three resource dimensions contribute to a smooth maximum:
+Two resource dimensions contribute via bottleneck maximum:
 
-$$r = \text{clamp}_{01}\!\left(\left(r_{\text{iter}}^p + r_{\text{token}}^p + r_{\text{clock}}^p\right)^{1/p}\right), \quad p = 8$$
+$$r = \text{clamp}_{01}\!\bigl(\max(r_{\text{iter}},\, r_{\text{clock}})\bigr)$$
 
-The Lp-norm with \(p=8\) approximates a hard maximum while remaining C-infinity differentiable. Error vs. true max is less than 0.09 for inputs in \([0,1]\). Whichever resource is most depleted dominates, and gradient discontinuities at resource crossover points are eliminated.
+Whichever resource is most depleted dominates. Tokens are tracked (`record_tokens`) but do not feed resource progress — with thinking-mode models, token consumption varies too much between iterations to give stable pressure. Token budgets operate via the thinking budget reduction path instead.
 
 ### Accelerated Progress
 
@@ -219,7 +218,7 @@ pressure can trigger termination, but neither alone at moderate levels.
 
 ### Hard Limits
 
-Safety nets at 1.2x the configured budget cap both token consumption and wall-clock time. The root task reaching DONE status triggers immediate termination (the LLM explicitly marked the goal as complete). If no tasks remain in PENDING or ACTIVE status (`no_ready_tasks`), the loop exits --- preventing stalls when all tasks are completed or failed without the root being explicitly marked DONE.
+A 2.0x OOM safety cap on wall-clock time provides a hard stop for catastrophic runaway. The root task reaching DONE status triggers immediate termination (the LLM explicitly marked the goal as complete). If no tasks remain in PENDING or ACTIVE status (`no_ready_tasks`), the loop exits --- preventing stalls when all tasks are completed or failed without the root being explicitly marked DONE.
 
 ### Budget Check Positioning
 
@@ -227,7 +226,7 @@ The termination check runs at the **start of each iteration**, before task selec
 
 ### Zero-Yield Tracking
 
-Consecutive iterations where tool calls return no new evidence boost the convergence score via $\text{soft\_gate}(\text{zero\_yield\_count}, 1.0, T\!=\!4)$. This prevents infinite loops where the agent repeatedly calls tools that return nothing. The boost is multiplicative with the complement: $\text{boosted} = \text{score} + \text{boost} \cdot (1 - \text{score})$.
+Consecutive iterations where tool calls return no new evidence boost the convergence score via an additive term: $\text{boosted} = \text{clamp}_{01}(\text{score} + 0.08 \times n_{\text{consecutive}})$. This prevents infinite search loops. The boost is small per iteration but accumulates: after 3 consecutive zero-yield iterations the boost reaches 0.24, meaningfully accelerating termination pressure.
 
 ---
 
@@ -246,7 +245,7 @@ cycle:
 | `root_task_id` | `NodeId` | Root task node identifier |
 | `goal_query_emb` | `np.ndarray` | Goal embedded with query prefix |
 | `goal_doc_emb` | `np.ndarray` | Goal embedded with document prefix |
-| _(removed)_ | | Tool hints now derived from static `TOOL_DEFS` |
+| _(removed)_ | | Tool hints now derived from static `TOOL_HINTS` |
 | `idempotency` | `IdempotencyStore` | Semantic query deduplication for tool calls |
 | `research_engine` | `ResearchEngine` | Web research coordinator |
 | `session_pressure` | `float` | Current budget pressure (updated each iteration) |

@@ -103,7 +103,7 @@ Evidence nodes store discovered findings --- web page content, research results,
 
 ### Semantic Memory
 
-`SIMILAR_TO` edges create a sparse semantic graph connecting nodes whose embeddings exceed a cosine similarity threshold (default 0.92). These edges are synchronized periodically by `sync_similar_edges`, which batch-computes pairwise similarities and creates/updates edges above threshold.
+`SIMILAR_TO` edges create a sparse semantic graph connecting nodes whose embeddings exceed a cosine similarity threshold (default 0.55, calibrated for Qwen3-Embedding asymmetric prefixes). These edges are synchronized periodically by `sync_similar_edges`, which batch-computes pairwise similarities, enriches with bidirectional NLI scores (support, contradiction, confidence, independence, equivalence, scope_gap, subsumption, contrast), and creates/updates edges above threshold.
 
 This semantic graph serves the same role as a nearest-neighbor index in a vector database, but within the graph topology. [Personalized PageRank](context-composition.md#ppr-expansion) traverses `SIMILAR_TO` edges alongside structural edges, discovering semantically related content that is not structurally connected. This is a key design decision: rather than maintaining a separate vector store (as in typical RAG architectures), the semantic index lives in the same graph as the structural relationships, enabling a single random walk to traverse both.
 
@@ -165,10 +165,10 @@ The synchronization process:
 
 1. Group nodes by parent task
 2. Sample representative embeddings per group; compute inter-group centroid distances as a pre-filter
-3. For qualifying cross-parent pairs above threshold (default 0.92), create or update `SIMILAR_TO` edges with cosine similarity as a property
+3. For qualifying cross-parent pairs above threshold (default 0.55), create or update `SIMILAR_TO` edges with cosine similarity and 9 NLI-derived scores as properties
 4. Prune edges that have fallen below threshold
 
-This runs at two points: mid-iteration (after task selection, before context expansion) and at session finalization. The high threshold (0.92) keeps the semantic graph sparse.
+This runs at two points: mid-iteration (after task selection, before context expansion) and at session finalization. The threshold (0.55) is calibrated from live Qwen3-Embedding data — cross-group max similarities cluster at 0.46–0.61 with asymmetric doc prefixes.
 
 ## Node Immutability
 

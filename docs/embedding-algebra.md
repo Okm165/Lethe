@@ -217,7 +217,7 @@ flowchart LR
 
 | Module | Category | Operations |
 |---|---|---|
-| `static_ops.py` | Pure vector | unit_vector, cosine_similarity, goal_alignment, prompt_quality |
+| `static_ops.py` | Pure vector | unit_vector, cosine_similarity, goal_alignment, normalize_cosine |
 | `signals.py` | Signals + Temporal | compute_iteration_signals, EMATracker, SignalInputs |
 | `batch_ops.py` | Set-level | novelty, batch_strengths, goal_projected_gap |
 | `spectral.py` | Spectral | SharedSVD, compute_evidence_svd, convergence_score, warp_toward_goal |

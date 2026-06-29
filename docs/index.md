@@ -238,7 +238,7 @@ back to specific web pages.
 | **Research** | LLM decides what to search, parses results | Zero-LLM research engine with GA scoring and spectral convergence |
 | **Memory** | Chat history or flat vector store | Neo4j graph --- structural + semantic edges in one substrate |
 | **Context** | Fixed retrieval or full history | Submodular knapsack with PPR expansion per iteration |
-| **Termination** | Fixed iteration count or LLM self-report | Continuous convergence from 5 spectral/temporal signals |
+| **Termination** | Fixed iteration count or LLM self-report | Continuous convergence from 3-signal weighted blend |
 | **Thresholds** | Boolean flags and magic numbers | $C^{\infty}$ smooth primitives --- sigmoid gates, exponential horizons |
 
 ---
@@ -387,7 +387,7 @@ temporal signals.
 git clone https://github.com/bartosz-nowak/lethe.git
 cd lethe
 cp .env.example .env          # configure Neo4j credentials, model paths
-docker compose up -d          # starts all 7 services (~21 GB VRAM)
+docker compose up -d          # starts all 9 services (~24 GB VRAM)
 ```
 
 Once services are healthy, send a query via any OpenAI-compatible client:
