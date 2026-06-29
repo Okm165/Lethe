@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -25,6 +26,26 @@ import httpx
 from lethe.config.config import SearXNGConfig  # noqa: TCH001
 
 log = logging.getLogger(__name__)
+
+_SITE_PREFIX_RE = re.compile(r"^(?:site:\S+\s*)+", re.IGNORECASE)
+_FILETYPE_PREFIX_RE = re.compile(r"\bfiletype:\S+\s*", re.IGNORECASE)
+
+
+def _normalize_query(query: str) -> str:
+    """Strip site: and filetype: directives that general search engines ignore.
+
+    LLMs generate site:arxiv.org or filetype:pdf prefixes targeting specific
+    engines. When those engines are rate-limited, these directives cause 0
+    results from general engines (bing). Stripping them recovers the semantic
+    content of the query while letting SearXNG's category routing handle
+    engine selection.
+    """
+    normalized = _SITE_PREFIX_RE.sub("", query)
+    normalized = _FILETYPE_PREFIX_RE.sub("", normalized)
+    normalized = normalized.strip()
+    if not normalized:
+        return query.strip()
+    return normalized
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,15 +61,31 @@ class SearchHit:
             raise ValueError("SearchHit.url must not be empty")
 
 
-_MIN_REQUEST_GAP_S: float = 1.5
-"""Minimum seconds between consecutive SearXNG HTTP requests (global).
-Higher gap (1.5s vs 0.5s) dramatically reduces engine rate-limit cascades.
-Most scraping-based engines (Bing, Startpage) tolerate 1 req/s but collapse
-under burst patterns. Combined with per-page delay and concurrency semaphore,
-this produces ~0.7 req/s — sustainable for long research sessions."""
+_MIN_REQUEST_GAP_S: float = 2.0
+"""Base minimum seconds between consecutive SearXNG HTTP requests."""
 
-_BACKOFF_MAX_S: float = 60.0
+_PRESSURE_REQUEST_GAP_S: float = 5.0
+"""Gap when engines are under pressure (any engine down). Higher gap lets
+suspended engines recover between requests. Applied when engine health
+tracking shows active suspensions."""
+
+_BACKOFF_MAX_S: float = 120.0
 """Maximum global backoff when upstream engines are persistently down."""
+
+_CIRCUIT_OPEN_THRESHOLD: int = 2
+"""Consecutive mostly-down queries before the circuit breaker opens."""
+
+_MOSTLY_DOWN_THRESHOLD: int = 5
+"""Unresponsive engines count at which the query counts as "mostly down".
+With 9 configured engines (1 general: bing; 3 academic: arxiv, crossref,
+semantic scholar; 1 news: bing news; 2 reference: wikipedia, wikidata;
+2 code: stackoverflow, github) — 5 down means only bing + 3 others remain,
+a serious degradation level that warrants circuit-breaker awareness."""
+
+_CIRCUIT_PROBE_INTERVAL_S: float = 180.0
+"""Seconds between recovery probes when circuit is open. Every 3 minutes,
+a single test query bypasses the short-circuit to check if engines have
+recovered from rate-limit bans."""
 
 
 class SearXNGProvider:
@@ -74,7 +111,10 @@ class SearXNGProvider:
         self._rate_lock = asyncio.Lock()
         self._consecutive_all_down: int = 0
         self._backoff_lock = asyncio.Lock()
+        self._last_probe_time: float = time.monotonic()
         self._ready = False
+        self._engine_down_counts: dict[str, int] = {}
+        self._engine_query_count: int = 0
 
     async def wait_ready(self, *, max_wait_s: float = 120.0, poll_s: float = 5.0) -> None:
         """Block until SearXNG returns results for a trivial probe query.
@@ -120,13 +160,25 @@ class SearXNGProvider:
     ) -> tuple[tuple[SearchHit, ...], tuple[str, ...]]:
         """Search SearXNG, returning ``(hits, suggestions)``.
 
-        Queries pass through verbatim. Each HTTP call acquires a semaphore
-        slot. With max_concurrent=1, requests serialize naturally.
-
-        max_pages overrides config.max_pages when set — used by discovery
-        queries that need breadth (many queries × few pages) rather than
-        depth (few queries × many pages).
+        Short-circuits immediately when the circuit breaker is open,
+        returning empty results to prevent wasted HTTP round-trips.
+        The caller (ResearchEngine) checks is_circuit_open to gate
+        discovery queries — but individual search() calls also need
+        this guard because discovery queries are issued sequentially.
         """
+        query = _normalize_query(query)
+        if self.is_circuit_open:
+            now = time.monotonic()
+            since_probe = now - self._last_probe_time
+            if since_probe < _CIRCUIT_PROBE_INTERVAL_S:
+                log.debug("SEARCH_CIRCUIT_SKIP: query=%r (circuit open)", query[:60])
+                return (), ()
+            log.info(
+                "SEARCH_CIRCUIT_PROBE: allowing query through after %.0fs to test recovery",
+                since_probe,
+            )
+            self._last_probe_time = now
+
         limit = self._config.max_results
         base_params: dict[str, str | int] = {
             "q": query,
@@ -144,7 +196,7 @@ class SearXNGProvider:
         hits: list[SearchHit] = []
         suggestions: tuple[str, ...] = ()
         seen_urls: set[str] = set()
-        all_engines_down = False
+        mostly_down = False
         max_pages = max_pages if max_pages is not None else self._config.max_pages
         for pageno in range(1, max_pages + 1):
             if pageno > 1:
@@ -161,13 +213,30 @@ class SearXNGProvider:
                     engine_names: list[str] = [
                         str(e[0]) if isinstance(e, list) else str(e) for e in unresponsive
                     ]
+                    n_down = len(engine_names)
+                    for name in engine_names:
+                        self._engine_down_counts[name] = self._engine_down_counts.get(name, 0) + 1
+                    self._engine_query_count += 1
                     log.warning(
-                        "SEARCH_ENGINES_DOWN: query=%r engines=%s",
+                        "SEARCH_ENGINES_DOWN: query=%r engines=%s (%d down, %d results)",
                         query[:80],
                         engine_names,
+                        n_down,
+                        len(page_results),
                     )
-                    if not page_results:
-                        all_engines_down = True
+                    if self._engine_query_count % 20 == 0:
+                        sorted_engines = sorted(
+                            self._engine_down_counts.items(),
+                            key=lambda x: x[1],
+                            reverse=True,
+                        )
+                        log.info(
+                            "SEARCH_ENGINE_HEALTH: queries=%d down_counts=%s",
+                            self._engine_query_count,
+                            dict(sorted_engines[:10]),
+                        )
+                    if not page_results or n_down >= _MOSTLY_DOWN_THRESHOLD:
+                        mostly_down = True
             if not page_results:
                 if pageno == 1:
                     log.warning("SEARCH_EMPTY: query=%r page=1 no results", query[:80])
@@ -189,28 +258,41 @@ class SearXNGProvider:
             if len(hits) >= limit:
                 break
 
-        self._update_backoff(all_engines_down)
+        self._update_backoff(mostly_down, has_results=len(hits) > 0)
         return tuple(hits), suggestions
+
+    @property
+    def is_circuit_open(self) -> bool:
+        """True when the circuit breaker is active (engines persistently down)."""
+        return self._consecutive_all_down >= _CIRCUIT_OPEN_THRESHOLD
 
     async def _apply_backoff(self) -> None:
         """Wait if circuit-breaker is active from consecutive all-down responses."""
         async with self._backoff_lock:
             n = self._consecutive_all_down
-        if n < 3:
+        if n < _CIRCUIT_OPEN_THRESHOLD:
             return
-        delay = min(5.0 * (2 ** (n - 3)), _BACKOFF_MAX_S)
+        delay = min(10.0 * (2 ** (n - _CIRCUIT_OPEN_THRESHOLD)), _BACKOFF_MAX_S)
         log.info("SEARCH_BACKOFF: %d consecutive all-down, waiting %.1fs", n, delay)
         await asyncio.sleep(delay)
 
-    def _update_backoff(self, all_down: bool) -> None:
-        """Update circuit-breaker state (not async — just an int update)."""
-        if all_down:
+    def _update_backoff(self, all_down: bool, *, has_results: bool = False) -> None:
+        """Update circuit-breaker state (not async — just an int update).
+
+        Recovery condition: engines not mostly-down, OR a probe returned
+        results despite degraded engine health. The probe exists to test
+        whether search is *usable*, not whether every engine is healthy.
+        """
+        if all_down and not has_results:
             self._consecutive_all_down += 1
         else:
             if self._consecutive_all_down > 0:
                 log.info(
-                    "SEARCH_BACKOFF_RESET: engines recovered after %d consecutive failures",
+                    "SEARCH_BACKOFF_RESET: recovered after %d consecutive failures "
+                    "(has_results=%s mostly_down=%s)",
                     self._consecutive_all_down,
+                    has_results,
+                    all_down,
                 )
             self._consecutive_all_down = 0
 
@@ -228,10 +310,16 @@ class SearXNGProvider:
         5xx server errors). Returns parsed JSON or None on permanent failure.
         """
         for attempt in range(_max_retries + 1):
+            response: httpx.Response | None = None
             async with self._sem:
                 async with self._rate_lock:
                     now = time.monotonic()
-                    gap = _MIN_REQUEST_GAP_S - (now - self._last_request_time)
+                    min_gap = (
+                        _PRESSURE_REQUEST_GAP_S
+                        if self._consecutive_all_down > 0
+                        else _MIN_REQUEST_GAP_S
+                    )
+                    gap = min_gap - (now - self._last_request_time)
                     if gap > 0:
                         await asyncio.sleep(gap)
                     self._last_request_time = time.monotonic()
@@ -246,10 +334,11 @@ class SearXNGProvider:
                         type(exc).__name__,
                         exc,
                     )
-                    if attempt < _max_retries:
-                        await asyncio.sleep(1.0 * (2**attempt))
-                        continue
-                    return None
+            if response is None:
+                if attempt < _max_retries:
+                    await asyncio.sleep(1.0 * (2**attempt))
+                    continue
+                return None
             if response.status_code == 429:
                 if attempt < _max_retries:
                     delay = 2.0 * (2**attempt)

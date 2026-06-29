@@ -12,8 +12,6 @@ import logging
 from io import BytesIO
 
 from pypdf import PdfReader
-from pypdf.errors import DependencyError as PdfDependencyError
-from pypdf.errors import PyPdfError
 
 from lethe.chunk import chunk_page
 from lethe.search.adapters import EMPTY_FETCH, FetchResult
@@ -24,12 +22,15 @@ _MIN_MERGE_WORDS: int = 40
 
 
 _MIN_PDF_BYTES: int = 1024
+_MAX_PDF_PAGES: int = 100
+_MAX_PDF_CHARS: int = 500_000
 
 
 def process_pdf(url: str, pdf_bytes: bytes) -> FetchResult:
     """Extract text from PDF bytes, merge short pages, chunk.
 
-    Returns EMPTY_FETCH on any failure path.
+    Returns EMPTY_FETCH on any failure path. Caps extraction at 100 pages
+    and 500k chars to bound memory from large academic PDFs.
     """
     if len(pdf_bytes) < _MIN_PDF_BYTES:
         log.warning(
@@ -40,10 +41,24 @@ def process_pdf(url: str, pdf_bytes: bytes) -> FetchResult:
         return EMPTY_FETCH
     try:
         reader = PdfReader(BytesIO(pdf_bytes))
-        raw_pages = [
-            text for page in reader.pages if (text := (page.extract_text() or "").strip())
-        ]
-    except (PyPdfError, PdfDependencyError, ValueError, OSError) as exc:
+        pages_to_read = reader.pages[:_MAX_PDF_PAGES]
+        if len(reader.pages) > _MAX_PDF_PAGES:
+            log.info(
+                "PDF_PAGE_CAP: url=%s total=%d capped=%d",
+                url[:80],
+                len(reader.pages),
+                _MAX_PDF_PAGES,
+            )
+        raw_pages: list[str] = []
+        total_chars = 0
+        for page in pages_to_read:
+            text = (page.extract_text() or "").strip()
+            if text:
+                raw_pages.append(text)
+                total_chars += len(text)
+                if total_chars > _MAX_PDF_CHARS:
+                    break
+    except Exception as exc:
         log.warning(
             "PDF_PARSE_FAIL: url=%s size=%d err=%s(%s)",
             url[:120],
@@ -64,8 +79,11 @@ def process_pdf(url: str, pdf_bytes: bytes) -> FetchResult:
         log.debug("PDF_TOO_SHORT: url=%s words=%d", url[:120], len(md_text.split()))
         return EMPTY_FETCH
 
-    meta = reader.metadata
-    pdf_title = meta.title if meta and meta.title else ""
+    try:
+        meta = reader.metadata
+        pdf_title = meta.title if meta and meta.title else ""
+    except Exception:
+        pdf_title = ""
     fallback = url.rsplit("/", 1)[-1].removesuffix(".pdf").replace("-", " ")
     title = pdf_title or fallback
 
