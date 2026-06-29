@@ -10,6 +10,7 @@ import asyncio
 import json
 import logging
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import TYPE_CHECKING, Final
 
 import httpx
@@ -20,10 +21,18 @@ if TYPE_CHECKING:
     from lethe.search import ResearchEngine
 
 from lethe.embed.static_ops import cosine_similarity as _cos_sim
+from lethe.graph.schema import EMPTY_EMBEDDING
 
 _WEB_SEARCH: Final = "web_search"
 
 log = logging.getLogger(__name__)
+
+
+class ToolOutcome(Enum):
+    """Discriminated result status for tool executions."""
+
+    SUCCESS = "success"
+    FAILURE = "failure"
 
 
 @dataclass(frozen=True, slots=True)
@@ -31,14 +40,14 @@ class ToolResult:
     """Result of a tool execution.
 
     ``query_emb``: blended query embedding for GA scoring at ingest.
-    When set, evidence is scored against this rather than the session goal,
-    preserving query-local relevance for sub-question research.
+    When non-empty, evidence is scored against this rather than the
+    session goal, preserving query-local relevance for sub-question research.
     """
 
-    success: bool
+    outcome: ToolOutcome
     content: str
     evidence_items: tuple[str, ...] = ()
-    query_emb: np.ndarray | None = field(default=None)
+    query_emb: np.ndarray = field(default_factory=lambda: EMPTY_EMBEDDING)
 
 
 class IdempotencyStore:
@@ -117,9 +126,9 @@ async def execute_tool(
     )
 
     if tool_name != _WEB_SEARCH:
-        valid = ", ".join(t.name for t in TOOL_DEFS)
+        valid = ", ".join(name for name, _, _ in TOOL_HINTS)
         return ToolResult(
-            success=False,
+            outcome=ToolOutcome.FAILURE,
             content=f"Unknown tool '{tool_name}' — available: [{valid}]",
         )
 
@@ -129,7 +138,7 @@ async def execute_tool(
         )
     except json.JSONDecodeError:
         return ToolResult(
-            success=False,
+            outcome=ToolOutcome.FAILURE,
             content=f"Invalid JSON in params: {params_json[:80]}",
         )
     raw_queries = params_dict.get("queries") or params_dict.get("query")
@@ -139,10 +148,9 @@ async def execute_tool(
         queries = [raw_queries]
     else:
         return ToolResult(
-            success=False,
+            outcome=ToolOutcome.FAILURE,
             content="Missing 'query' or 'queries' parameter",
         )
-
     query_embs = await asyncio.gather(*(research_engine.embed_query(q) for q in queries))
 
     non_cached: list[tuple[str, np.ndarray]] = []
@@ -172,42 +180,54 @@ async def execute_tool(
     all_summaries: list[str] = []
     any_success = False
     for cr in cached_results:
-        if cr.success:
+        if cr.outcome is ToolOutcome.SUCCESS:
             any_success = True
             all_evidence.extend(cr.evidence_items)
             if cr.content:
                 all_summaries.append(cr.content)
 
+    failed_queries: list[str] = []
     for i, (q, q_emb) in enumerate(non_cached):
         raw = fresh_results[i]
         if isinstance(raw, BaseException):
             log.warning("MULTI_QUERY_FAIL: query='%s' err=%s", q[:60], raw)
+            failed_queries.append(q)
             continue
         q_key = IdempotencyStore.make_key(task_id, tool_name, json.dumps({"query": q}))
         await idempotency.put(q_key, raw)
         await idempotency.record_query_emb(task_id, q_emb, q_key)
-        if raw.success:
+        if raw.outcome is ToolOutcome.SUCCESS:
             any_success = True
             all_evidence.extend(raw.evidence_items)
             all_summaries.append(raw.content)
 
     if not any_success:
         return ToolResult(
-            success=False,
+            outcome=ToolOutcome.FAILURE,
             content="All queries returned no results",
         )
 
-    all_q_embs = list(query_embs)
-    blended_emb: np.ndarray | None = None
-    if all_q_embs:
-        stacked = np.stack(all_q_embs)
+    success_embs: list[np.ndarray] = []
+    for cr in cached_results:
+        if cr.outcome is ToolOutcome.SUCCESS and cr.query_emb.shape[0] > 0:
+            success_embs.append(cr.query_emb)
+    for i, (_q, q_emb) in enumerate(non_cached):
+        raw = fresh_results[i]
+        if not isinstance(raw, BaseException) and raw.outcome is ToolOutcome.SUCCESS:
+            success_embs.append(q_emb)
+    blended_emb = EMPTY_EMBEDDING
+    if success_embs:
+        stacked = np.stack(success_embs)
         mean = stacked.mean(axis=0)
         norm = float(np.linalg.norm(mean))
         blended_emb = mean / norm if norm > 1e-8 else mean
 
+    content_parts = all_summaries
+    if failed_queries:
+        content_parts.append(f"({len(failed_queries)} queries failed and returned no results)")
     result = ToolResult(
-        success=True,
-        content="\n".join(all_summaries),
+        outcome=ToolOutcome.SUCCESS,
+        content="\n".join(content_parts),
         evidence_items=tuple(all_evidence),
         query_emb=blended_emb,
     )
@@ -249,7 +269,7 @@ async def _run_web_research(
             hard_deadline,
         )
         return ToolResult(
-            success=False,
+            outcome=ToolOutcome.FAILURE,
             content=f"Research timed out for '{query}'",
         )
     except (OSError, httpx.HTTPError, ValueError) as exc:
@@ -260,7 +280,7 @@ async def _run_web_research(
             str(exc)[:200],
         )
         return ToolResult(
-            success=False,
+            outcome=ToolOutcome.FAILURE,
             content=(f"Web search failed for '{query}': {type(exc).__name__}: {str(exc)[:120]}"),
         )
 
@@ -270,7 +290,7 @@ async def _run_web_research(
             query[:80],
         )
         return ToolResult(
-            success=False,
+            outcome=ToolOutcome.FAILURE,
             content=f"Search for '{query}' found no relevant pages.",
         )
 
@@ -283,7 +303,8 @@ async def _run_web_research(
 
     evidence: list[str] = []
     summaries: list[str] = []
-    for page in research_result.pages:
+    sorted_pages = sorted(research_result.pages, key=lambda p: p.goal_alignment, reverse=True)
+    for page in sorted_pages:
         for chunk in page.chunks:
             evidence.append(f"[{page.title}]({page.url}): {chunk}")
         if page.chunks:
@@ -291,12 +312,12 @@ async def _run_web_research(
 
     if not evidence:
         return ToolResult(
-            success=False,
+            outcome=ToolOutcome.FAILURE,
             content="Pages were fetched but no extractable content was found",
         )
 
     return ToolResult(
-        success=True,
+        outcome=ToolOutcome.SUCCESS,
         content="\n".join(summaries),
         evidence_items=tuple(evidence),
         query_emb=query_emb,
@@ -305,33 +326,15 @@ async def _run_web_research(
 
 # --- Tool Registry ---
 
-
-@dataclass(frozen=True, slots=True)
-class ToolDef:
-    """A tool available to the agent."""
-
-    name: str
-    description: str
-    params_schema: str
-
-    def __post_init__(self) -> None:
-        if not self.name:
-            raise ValueError("ToolDef.name must not be empty")
-        if not self.description:
-            raise ValueError("ToolDef.description must not be empty")
-
-
-TOOL_DEFS: Final[tuple[ToolDef, ...]] = (
-    ToolDef(
-        name=_WEB_SEARCH,
-        description=(
-            "Live web search. Each string in queries launches an independent "
-            "concurrent research session — metasearch discovery, page fetch, "
-            "and embedding into the knowledge graph. No practical limit on "
-            "query count. Standard search operators work: site:domain.com, "
-            'filetype:pdf, intitle:phrase, "exact match", -exclusion. '
-            "Results appear as evidence on your next turn."
-        ),
-        params_schema='{"queries": ["string", ...]}',
+TOOL_HINTS: Final[tuple[tuple[str, str, str], ...]] = (
+    (
+        _WEB_SEARCH,
+        "Live web search. Each string in queries launches an independent "
+        "concurrent research session — metasearch discovery, page fetch, "
+        "and embedding into the knowledge graph. No practical limit on "
+        "query count. Standard search operators work: site:domain.com, "
+        'filetype:pdf, intitle:phrase, "exact match", -exclusion. '
+        "Results appear as evidence on your next turn.",
+        '{"queries": ["string", ...]}',
     ),
 )

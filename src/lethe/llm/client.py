@@ -1,17 +1,16 @@
-"""LLM client: async HTTP to llama.cpp reasoning server.
+"""LLM client: async HTTP to llama.cpp or vLLM reasoning server.
 
 Single-turn stateless interface: ``complete(system, user, thinking_budget)``.
-Hides slot management, cache_prompt injection, KV cache-hit tracking.
-Extracts thinking content and JSON response body from Qwen-format responses.
+Supports two backends (selected via ``LLMServerConfig.backend``):
+
+  - **llamacpp**: cache_prompt, max_tokens=-1, chat_template_kwargs for
+    thinking control. Default.
+  - **vllm**: model field required, reasoning handled server-side via
+    --reasoning-parser (no chat_template_kwargs). Continuous batching.
 
 Structured calls: ``complete_structured()`` validates against Pydantic schema
-with retry+repair. On parse/validation failure, feeds back the error and schema
-so the LLM can self-correct. Inspired by the repair-loop pattern where the
-LLM always gets a chance to fix its own output before we give up.
-
-Concurrency bounded internally via ``asyncio.Semaphore(config.max_concurrent)``.
-Structured JSON parsing uses ``din/parse_json.py``. Sole LLM I/O module.
-Real seam: HTTP (prod) + FixtureLLMClient (test).
+with retry+repair. Concurrency bounded via ``asyncio.Semaphore``.
+Sole LLM I/O module. Real seam: HTTP (prod) + FixtureLLMClient (test).
 """
 
 from __future__ import annotations
@@ -31,12 +30,21 @@ from lethe.din.parse_json import format_errors_for_retry
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from lethe.config.config import LLMServerConfig
     from lethe.din.operations import ParseResult
+
+from lethe.config.config import LLMBackend, LLMServerConfig  # noqa: TCH001
 
 log = logging.getLogger(__name__)
 
 _THINK_RE: Final = re.compile(r"<think>([\s\S]*?)</think>", re.DOTALL)
+
+_BPE_ARTIFACTS: Final = str.maketrans(
+    {"\u0120": " ", "\u010a": "\n", "\u0109": "\t", "\u000d": "\r"}
+)
+"""GPT-2/Llama BPE token artifacts in decoded text.
+
+Some vLLM + AWQ configurations emit raw BPE byte tokens instead of
+decoded characters. Ġ (U+0120) = space, Ċ (U+010A) = newline."""
 
 JsonDict = dict[str, "JsonDict | list[JsonDict] | str | int | float | bool | None"]
 _EMPTY_JSON: Final[JsonDict] = {}
@@ -98,7 +106,12 @@ def _str_val(d: JsonDict, key: str) -> str:
 
 
 def _extract_response(content: str, reasoning: str) -> tuple[str, str]:
-    """Extract (thinking, response_text) from Qwen response shapes."""
+    """Extract (thinking, response_text) from reasoning model responses.
+
+    Only falls back to reasoning/thinking when content is truly empty.
+    Prevents extracting JSON-like drafts from the thinking block when
+    the actual response is in content.
+    """
     content = content.strip()
     reasoning = reasoning.strip()
 
@@ -111,11 +124,13 @@ def _extract_response(content: str, reasoning: str) -> tuple[str, str]:
     if not think:
         think, body = split_think_tags(body)
 
-    body = _find_json_in(body)
-    if not body and think:
-        body = _find_json_in(think)
+    extracted = _find_json_in(body)
+    if not extracted and not content and think:
+        extracted = _find_json_in(think)
+        if extracted:
+            log.debug("JSON_FROM_THINKING: fell back to thinking block for JSON extraction")
 
-    return think, body
+    return think, extracted if extracted else body
 
 
 def _strip_think_tags(text: str) -> str:
@@ -139,12 +154,21 @@ def split_think_tags(text: str) -> tuple[str, str]:
 _JSON_FENCE_RE: Final = re.compile(r"```(?:json)?\s*\n?(.*?)\n?\s*```", re.DOTALL)
 
 
-def _find_json_in(text: str) -> str:
-    """Find JSON object in text — handles fenced blocks and raw JSON.
+_OPERATIONS_RE: Final = re.compile(r'\{\s*"operations"\s*:')
+"""Anchor pattern: structured LLM responses always contain {"operations":...}."""
 
-    Uses brace matching to avoid grabbing trailing non-JSON text.
+
+def _find_json_in(text: str) -> str:
+    """Find the operations JSON object in text.
+
+    Anchors to ``{"operations":`` to avoid extracting JSON-like drafts
+    from the thinking block. Falls back to first ``{`` only when the
+    anchor isn't found (non-structured responses).
     """
     text = text.strip()
+    anchor = _OPERATIONS_RE.search(text)
+    if anchor:
+        return _extract_braced(text[anchor.start() :])
     if text.startswith("{"):
         return _extract_braced(text)
     m = _JSON_FENCE_RE.search(text)
@@ -189,6 +213,12 @@ def _extract_braced(text: str) -> str:
         elif ch == "]":
             bracket_depth -= 1
     if depth > 0:
+        if depth >= 3:
+            log.warning(
+                "JSON_TRUNCATION_SEVERE: %d unclosed braces — response too truncated to recover",
+                depth,
+            )
+            return ""
         recovered = text
         if in_string:
             recovered += '"'
@@ -204,9 +234,11 @@ def _extract_braced(text: str) -> str:
 
 
 def _parse_content(data: object) -> tuple[str, str, int, int]:
-    """Extract raw fields from llama.cpp /v1/chat/completions JSON.
+    """Extract raw fields from /v1/chat/completions JSON (llama.cpp or vLLM).
 
     Returns (content, reasoning, prompt_tokens, completion_tokens).
+    Reasoning field: tries ``reasoning_content`` (OpenAI convention) then
+    ``reasoning`` (vLLM with --reasoning-parser). BPE artifacts cleaned.
     """
     root = _require_dict(data, "LLM response root")
     raw_choices = root.get("choices")
@@ -214,8 +246,9 @@ def _parse_content(data: object) -> tuple[str, str, int, int]:
         raise LLMResponseError("LLM returned no choices")
     first = _require_dict(raw_choices[0], "LLM choice")
     msg = _require_dict(first.get("message"), "LLM message")
-    content = _str_val(msg, "content")
-    reasoning = _str_val(msg, "reasoning_content")
+    content = _str_val(msg, "content").translate(_BPE_ARTIFACTS)
+    raw_reasoning = msg.get("reasoning_content") or msg.get("reasoning") or ""
+    reasoning = (raw_reasoning if isinstance(raw_reasoning, str) else "").translate(_BPE_ARTIFACTS)
     usage = (
         _require_dict(root.get("usage"), "usage")
         if isinstance(root.get("usage"), dict)
@@ -252,7 +285,6 @@ class StructuredResult:
     total_prompt_tokens: int
     total_completion_tokens: int
     attempts: int
-    repaired: bool
 
 
 class LLMClient(Protocol):
@@ -278,6 +310,7 @@ class LLMClient(Protocol):
         thinking_budget: int,
         parser: Callable[[str], ParseResult],
         *,
+        guided_json_schema: JsonDict | None = None,
         max_repair_attempts: int = 2,
     ) -> StructuredResult: ...
 
@@ -285,14 +318,15 @@ class LLMClient(Protocol):
 
 
 class HttpLLMClient:
-    """Production adapter: HTTP to llama.cpp reasoning server.
+    """Production adapter: HTTP to llama.cpp or vLLM reasoning server.
 
+    Backend-aware payload construction via ``_backend`` enum (from config).
     Concurrency bounded internally via semaphore (from config.max_concurrent).
-    No external wrapper needed.
     """
 
     def __init__(self, config: LLMServerConfig) -> None:
         self._config = config
+        self._backend = config.backend
         self._client = httpx.AsyncClient(
             base_url=config.base_url,
             timeout=config.timeout_s,
@@ -300,8 +334,8 @@ class HttpLLMClient:
         self._sem = asyncio.Semaphore(config.max_concurrent)
 
     def _build_payload(self, system: str, user: str) -> JsonDict:
-        """Build the llama.cpp /v1/chat/completions request payload."""
-        return {
+        """Build /v1/chat/completions payload, adapted per backend."""
+        payload: JsonDict = {
             "messages": [
                 {"role": "system", "content": system},
                 {"role": "user", "content": user},
@@ -310,19 +344,34 @@ class HttpLLMClient:
             "top_k": self._config.top_k,
             "top_p": self._config.top_p,
             "presence_penalty": self._config.presence_penalty,
-            "max_tokens": -1,
-            "cache_prompt": True,
         }
+        if self._backend is LLMBackend.VLLM:
+            payload["model"] = self._config.llm_model
+        else:
+            payload["max_tokens"] = -1
+            payload["cache_prompt"] = True
+        return payload
 
     async def complete(
         self,
         system: str,
         user: str,
         thinking_budget: int,
+        *,
+        guided_json: JsonDict | None = None,
     ) -> LLMResponse:
-        """Send a reasoning request with thinking budget."""
+        """Send a reasoning request with thinking budget.
+
+        ``guided_json``: when set and backend is vLLM, constrains
+        non-thinking output to the JSON schema via xgrammar guided
+        decoding (~99% JSON validity at token level).
+        """
         payload = self._build_payload(system, user)
-        if thinking_budget > 0:
+        if self._backend is LLMBackend.VLLM:
+            payload["max_tokens"] = thinking_budget + 4096
+            if guided_json is not None:
+                payload["guided_json"] = guided_json
+        elif thinking_budget > 0:
             payload["chat_template_kwargs"] = {
                 "enable_thinking": True,
                 "thinking_budget": thinking_budget,
@@ -341,7 +390,10 @@ class HttpLLMClient:
     ) -> LLMResponse:
         """Send a request with thinking disabled (embed_text, goal reformulation)."""
         payload = self._build_payload(system, user)
-        payload["chat_template_kwargs"] = {"enable_thinking": False}
+        if self._backend is LLMBackend.LLAMACPP:
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
+        elif self._backend is LLMBackend.VLLM:
+            payload["max_tokens"] = 4096
         async with self._sem:
             data = await self._http_call(payload)
         result = parse_text_response(data)
@@ -356,6 +408,7 @@ class HttpLLMClient:
         thinking_budget: int,
         parser: Callable[[str], ParseResult],
         *,
+        guided_json_schema: JsonDict | None = None,
         max_repair_attempts: int = 2,
     ) -> StructuredResult:
         """Call LLM, parse+validate JSON, repair on failure.
@@ -363,6 +416,9 @@ class HttpLLMClient:
         ``parser`` is a callable that validates raw LLM text and returns
         a ParseResult. Typically ``functools.partial(parse, snapshot=snap)``.
         This keeps llm/ independent of graph/ types.
+
+        ``guided_json_schema``: when set and backend is vLLM, constrains
+        output to the schema via xgrammar guided decoding (~99% JSON validity).
 
         On parse or validation failure, feeds back the error with the full
         Pydantic schema so the LLM can self-correct. Each repair attempt
@@ -372,19 +428,23 @@ class HttpLLMClient:
         total_prompt = 0
         total_completion = 0
 
-        llm_resp = await self.complete(system, user, thinking_budget)
+        llm_resp = await self.complete(
+            system,
+            user,
+            thinking_budget,
+            guided_json=guided_json_schema,
+        )
         total_prompt += llm_resp.prompt_tokens
         total_completion += llm_resp.completion_tokens
 
         parse_result = parser(llm_resp.response_text)
-        if parse_result.is_clean:
+        if parse_result.operations and not parse_result.diagnostics:
             return StructuredResult(
                 llm_response=llm_resp,
                 parse_result=parse_result,
                 total_prompt_tokens=total_prompt,
                 total_completion_tokens=total_completion,
                 attempts=1,
-                repaired=False,
             )
 
         error_block = format_errors_for_retry(parse_result.diagnostics)
@@ -394,6 +454,11 @@ class HttpLLMClient:
             len(parse_result.operations),
             parse_result.diagnostics[0].suggestion[:200] if parse_result.diagnostics else "?",
         )
+        log.debug(
+            "STRUCTURED_RAW_RESPONSE: len=%d preview=%s",
+            len(llm_resp.response_text),
+            repr(llm_resp.response_text[:500]),
+        )
         if parse_result.operations:
             return StructuredResult(
                 llm_response=llm_resp,
@@ -401,7 +466,6 @@ class HttpLLMClient:
                 total_prompt_tokens=total_prompt,
                 total_completion_tokens=total_completion,
                 attempts=1,
-                repaired=False,
             )
 
         last_parse = parse_result
@@ -417,7 +481,12 @@ class HttpLLMClient:
             )
             repair_user = f"{user}\n\n{error_block}"
             try:
-                repair_resp = await self.complete(system, repair_user, thinking_budget // 2)
+                repair_resp = await self.complete(
+                    system,
+                    repair_user,
+                    thinking_budget // 2,
+                    guided_json=guided_json_schema,
+                )
                 total_prompt += repair_resp.prompt_tokens
                 total_completion += repair_resp.completion_tokens
             except (LLMResponseError, httpx.HTTPError) as exc:
@@ -438,7 +507,6 @@ class HttpLLMClient:
                     total_prompt_tokens=total_prompt,
                     total_completion_tokens=total_completion,
                     attempts=1 + attempt,
-                    repaired=True,
                 )
 
             error_block = format_errors_for_retry(repair_parsed.diagnostics)
@@ -454,7 +522,6 @@ class HttpLLMClient:
             total_prompt_tokens=total_prompt,
             total_completion_tokens=total_completion,
             attempts=1 + max_repair_attempts,
-            repaired=False,
         )
 
     async def _http_call(self, payload: JsonDict) -> object:
@@ -473,8 +540,16 @@ class HttpLLMClient:
                     raise LLMResponseError(f"LLM returned non-JSON body: {exc}") from exc
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code == 400:
+                    body = exc.response.text[:300]
+                    log.error(
+                        "CTX_OVERFLOW: 400 from %s — reduce context_ratio or "
+                        "thinking budget. body=%s",
+                        self._config.base_url,
+                        body,
+                    )
                     raise LLMResponseError(
-                        "Context overflow (400): prompt too large for model context window"
+                        f"Context overflow (400): prompt exceeds n_ctx={self._config.n_ctx}. "
+                        f"Server: {body[:200]}"
                     ) from exc
                 last_exc = exc
             except (httpx.HTTPError, LLMResponseError) as exc:
@@ -527,6 +602,7 @@ class FixtureLLMClient:
         thinking_budget: int,
         parser: Callable[[str], ParseResult],
         *,
+        guided_json_schema: JsonDict | None = None,
         max_repair_attempts: int = 2,
     ) -> StructuredResult:
         resp = self._next(system)
@@ -537,7 +613,6 @@ class FixtureLLMClient:
             total_prompt_tokens=resp.prompt_tokens,
             total_completion_tokens=resp.completion_tokens,
             attempts=1,
-            repaired=False,
         )
 
     def _next(self, system: str) -> LLMResponse:

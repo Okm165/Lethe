@@ -10,6 +10,7 @@ Leaf module -- no lethe imports. Same structural role as embed/client.py.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Final, cast
 
@@ -42,6 +43,7 @@ class STTClient:
         self._url: Final = f"{base_url.rstrip('/')}/inference"
         self._client = httpx.AsyncClient(timeout=timeout_s)
         self._language = language
+        self._sem = asyncio.Semaphore(2)
 
     async def transcribe(self, wav_bytes: bytes) -> tuple[str, ...]:
         """POST 16kHz mono WAV, return timestamped text segments.
@@ -52,6 +54,10 @@ class STTClient:
         """
         if not wav_bytes:
             return ()
+        async with self._sem:
+            return await self._transcribe_inner(wav_bytes)
+
+    async def _transcribe_inner(self, wav_bytes: bytes) -> tuple[str, ...]:
         data: dict[str, str] = {
             "response_format": "verbose_json",
             "temperature": "0.0",
@@ -71,26 +77,23 @@ class STTClient:
                     continue
                 resp.raise_for_status()
                 return _parse_segments(resp.json())
-            except httpx.TimeoutException:
+            except (
+                httpx.TimeoutException,
+                httpx.HTTPError,
+                OSError,
+                ValueError,
+                KeyError,
+            ) as exc:
                 if attempt == 0:
                     continue
                 log.warning(
-                    "STT_TIMEOUT: wav_size=%d — video transcript unavailable",
-                    len(wav_bytes),
-                )
-                return ()
-            except (httpx.HTTPError, OSError) as exc:
-                if attempt == 0:
-                    continue
-                log.warning(
-                    "STT_FAIL: wav_size=%d err=%s(%s) — video transcript unavailable",
+                    "STT_FAIL: wav_size=%d %s(%s)",
                     len(wav_bytes),
                     type(exc).__name__,
                     str(exc)[:100],
                 )
                 return ()
-        else:
-            return ()
+        return ()
 
     async def close(self) -> None:
         await self._client.aclose()

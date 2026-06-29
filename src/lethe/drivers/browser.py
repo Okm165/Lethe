@@ -75,7 +75,7 @@ def is_media_signature(data: bytes) -> bool:
     return head == b"\x1a\x45\xdf\xa3"
 
 
-def _proxy_url_for_domain(base_proxy: str, domain: str) -> str:
+def proxy_url_for_domain(base_proxy: str, domain: str) -> str:
     """Inject per-domain SOCKS5 auth for session isolation.
 
     SOCKS5 proxies that support auth-based isolation (e.g. IsolateSOCKSAuth)
@@ -99,7 +99,7 @@ async def _fetch_pdf_direct(url: str, timeout_ms: int, proxy_url: str = "") -> b
     session isolation via auth-based routing.
     """
     domain = urlparse(url).hostname or "unknown"
-    proxy = _proxy_url_for_domain(proxy_url, domain) if proxy_url else None
+    proxy = proxy_url_for_domain(proxy_url, domain) if proxy_url else None
     try:
         async with httpx.AsyncClient(
             proxy=proxy,
@@ -185,12 +185,16 @@ def _on_cdp_response(captured: dict[str, str], params: _CDPParams) -> None:
         captured[rid] = url
 
 
+_MAX_MEDIA_BYTES: int = 50_000_000
+
+
 async def _collect_media(cdp: _CDP, captured: dict[str, str]) -> bytes:
     """Fetch the largest intercepted video/audio body with media validation.
 
     Skips player assets, initialization segments, and CDN manifests by
     requiring valid container magic bytes (ftyp, RIFF, OggS, etc.).
     Returns b'' if no valid media found above _MIN_VIDEO_BYTES.
+    Caps at 50 MB to prevent memory exhaustion from large video containers.
     """
     best = b""
     for rid, url in list(captured.items()):
@@ -199,6 +203,9 @@ async def _collect_media(cdp: _CDP, captured: dict[str, str]) -> bytes:
             raw = str(body_resp.get("body", ""))
             data = base64.b64decode(raw) if body_resp.get("base64Encoded") else raw.encode()
             if len(data) <= len(best):
+                continue
+            if len(data) > _MAX_MEDIA_BYTES:
+                log.info("CDP_MEDIA_TOO_LARGE: size=%dMB url=%s", len(data) // 1_000_000, url[:60])
                 continue
             if not is_media_signature(data):
                 log.debug(
@@ -271,7 +278,10 @@ class BrowserClient:
             if self._pw is None:
                 self._pw = await async_playwright().start()
             self._resolved_url = await self._resolve_cdp_url()
-            self._browser = await self._pw.chromium.connect_over_cdp(self._resolved_url)
+            self._browser = await asyncio.wait_for(
+                self._pw.chromium.connect_over_cdp(self._resolved_url),
+                timeout=15.0,
+            )
             log.info("Connected to CloakBrowser at %s", self._resolved_url)
         return self._browser
 
@@ -366,8 +376,10 @@ class BrowserClient:
                     )
                 except Exception:
                     await asyncio.sleep(2.0)
-                html = await page.content()
-                media = await _collect_media(cdp, captured)
+                html = await asyncio.wait_for(page.content(), timeout=15.0)
+                if len(html) > 2_000_000:
+                    html = html[:2_000_000]
+                media = await asyncio.wait_for(_collect_media(cdp, captured), timeout=20.0)
                 if media:
                     return RenderedPage(kind=PageKind.VIDEO, html=html, media_bytes=media)
                 return RenderedPage(kind=PageKind.HTML, html=html)
@@ -388,11 +400,13 @@ class BrowserClient:
                         await ctx.close()
 
     async def close(self) -> None:
-        """Graceful shutdown."""
+        """Graceful shutdown — tolerates dead CDP connections."""
         if self._browser:
-            await self._browser.close()
+            with contextlib.suppress(Exception):
+                await self._browser.close()
         if self._pw:
-            await self._pw.stop()
+            with contextlib.suppress(Exception):
+                await self._pw.stop()
         self._pw = None
         self._browser = None
         self._resolved_url = None

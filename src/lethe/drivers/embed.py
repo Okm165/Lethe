@@ -19,10 +19,11 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final
 
 import httpx
+import numpy as np
+
+from lethe.embed.client import format_query_prompt
 
 if TYPE_CHECKING:
-    import numpy as np
-
     from lethe.config.config import EmbedServerConfig
     from lethe.embed.client import EmbedClient
 
@@ -155,14 +156,9 @@ class CoalescingEmbedClient:
         sends as a single batch POST for efficiency.
         """
         t0 = time.perf_counter()
-        instruct = (
-            instruction
-            or "Given a web search query, retrieve relevant passages that answer the query"
-        )
-        prefix = f"Instruct: {instruct}\nQuery: "
         try:
             async with self._sem:
-                texts = [f"{prefix}{item.text}" for item in batch]
+                texts = [format_query_prompt(item.text, instruction) for item in batch]
                 vecs = await self._inner.embed_batch(texts)
             dt = time.perf_counter() - t0
             if dt > 10.0 and len(batch) / dt < 10.0:
@@ -209,17 +205,30 @@ class CoalescingEmbedClient:
                 await self._schedule_flush()
         return await item.future
 
-    async def embed_single(self, text: str) -> np.ndarray:
-        """Pass-through to inner client with semaphore."""
-        async with self._sem:
-            return await self._inner.embed_single(text)
-
     async def embed_batch(self, texts: list[str]) -> np.ndarray:
-        """Pass-through to inner client with semaphore."""
-        async with self._sem:
-            t0 = time.perf_counter()
-            result = await self._inner.embed_batch(texts)
-            dt = time.perf_counter() - t0
+        """Embed texts in parallel chunks, one semaphore slot per HTTP batch.
+
+        Splits into batch_size chunks and sends them concurrently —
+        uses all available K8s replicas instead of serializing through
+        one semaphore slot.
+        """
+        if not texts:
+            return await self._inner.embed_batch(texts)
+
+        bs = self._batch_size
+        chunks = [texts[i : i + bs] for i in range(0, len(texts), bs)]
+
+        async def _embed_chunk(chunk: list[str]) -> np.ndarray:
+            async with self._sem:
+                return await self._inner.embed_batch(chunk)
+
+        t0 = time.perf_counter()
+        if len(chunks) == 1:
+            result = await _embed_chunk(chunks[0])
+        else:
+            parts = await asyncio.gather(*(_embed_chunk(c) for c in chunks))
+            result = np.concatenate(parts, axis=0)
+        dt = time.perf_counter() - t0
         if dt > 30.0 and len(texts) / dt < 10.0:
             log.warning(
                 "EMBED_BATCH_SLOW: %.1fs n=%d rate=%.1f/s", dt, len(texts), len(texts) / dt
