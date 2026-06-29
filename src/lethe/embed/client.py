@@ -1,12 +1,17 @@
 """HTTP client for the llama.cpp embedding server.
 
-Async interface to the dedicated embedding server (Qwen3-Embedding-4B
+Async interface to the dedicated embedding server (Qwen3-Embedding-0.6B
 on GPU). Handles batching, L2 normalization, and auto-chunking for
 texts exceeding server ctx-size.
 
 Qwen3-native format: raw text for documents, ``Instruct/Query`` prefix
 for queries. Long texts are chunked via ``chunk_page`` and composed via
 position-weighted mean (``compose_page_embedding``).
+
+Load balancing: when ``base_url`` contains comma-separated URLs
+(e.g. ``http://node-0:8090,http://node-1:8090``), requests are
+distributed round-robin across all backends. This ensures both GPU
+replicas are utilized evenly regardless of K8s kube-proxy behavior.
 
 Resilience: on 500 (KV cache pressure from --parallel), the batch is
 split into individual requests. On HTTP errors, the batch is retried
@@ -21,7 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Protocol
+from typing import Final, Protocol
 
 import httpx
 import numpy as np
@@ -32,17 +37,24 @@ from lethe.config.config import EmbedServerConfig  # noqa: TCH001
 _MAX_SINGLE_CHARS: int = 500
 """Max chars for a single embed request that bypasses chunking.
 Aligned with chunk_page max_chars=500 for consistent granularity.
-Worst-case tokenization ~1.5 chars/token → 333 tokens, safely under 1024."""
+Worst-case tokenization ~1.5 chars/token → 333 tokens, safely under ctx-size (2048)."""
 
 log = logging.getLogger(__name__)
 
 
+QUERY_INSTRUCTION_DEFAULT: Final[str] = (
+    "Given a web search query, retrieve relevant passages that answer the query"
+)
+"""Qwen3-Embedding default query instruction prefix."""
+
+
+def format_query_prompt(text: str, instruction: str = QUERY_INSTRUCTION_DEFAULT) -> str:
+    """Wrap text in the Qwen3-Embedding ``Instruct/Query`` prefix."""
+    return f"Instruct: {instruction}\nQuery: {text}"
+
+
 class EmbedClient(Protocol):
     """Embedding client protocol."""
-
-    async def embed_single(self, text: str) -> np.ndarray:
-        """Embed a single text string. Returns L2-normalized vector."""
-        ...
 
     async def embed_batch(self, texts: list[str]) -> np.ndarray:
         """Embed multiple texts. Returns (N, D) L2-normalized matrix."""
@@ -62,20 +74,39 @@ class EmbedClient(Protocol):
 
 
 class HttpEmbedClient:
-    """Production adapter: HTTP to llama.cpp embedding server."""
+    """Production adapter: HTTP to llama.cpp embedding server.
+
+    Supports round-robin load balancing across multiple URLs. When
+    ``config.base_url`` contains commas, each request is routed to
+    the next backend in sequence (atomic modulo counter).
+    """
 
     def __init__(self, config: EmbedServerConfig) -> None:
         self._config = config
-        self._client = httpx.AsyncClient(
-            base_url=config.base_url,
-            timeout=config.timeout_s,
-        )
+        urls = [u.strip() for u in config.base_url.split(",") if u.strip()]
+        if not urls:
+            urls = [config.base_url]
+        self._clients: list[httpx.AsyncClient] = []
+        for url in urls:
+            self._clients.append(
+                httpx.AsyncClient(
+                    base_url=url,
+                    timeout=config.timeout_s,
+                    limits=httpx.Limits(
+                        max_connections=config.max_concurrent * 2 // len(urls),
+                        max_keepalive_connections=config.max_concurrent // len(urls),
+                        keepalive_expiry=30,
+                    ),
+                )
+            )
+        self._rr_counter = 0
 
-    async def embed_single(self, text: str) -> np.ndarray:
-        """Embed one text by delegating to ``embed_batch``."""
-        batch = await self.embed_batch([text])
-        result: np.ndarray = batch[0]
-        return result
+    @property
+    def _client(self) -> httpx.AsyncClient:
+        """Round-robin select next backend."""
+        idx = self._rr_counter % len(self._clients)
+        self._rr_counter += 1
+        return self._clients[idx]
 
     async def embed_batch(self, texts: list[str]) -> np.ndarray:
         """Embed texts in server-sized batches, returning (N, D) L2-normalized matrix.
@@ -151,17 +182,33 @@ class HttpEmbedClient:
         *,
         delay: float,
     ) -> None:
-        """Fallback: embed each text individually after a batch failure."""
+        """Fallback: embed each text individually after a batch failure.
+
+        Connection errors yield zero vectors (caught by downstream
+        ``EV_ZERO_NORM_SKIP`` checks) instead of crashing the pipeline.
+        """
         if delay > 0:
             await asyncio.sleep(delay)
-        for text in texts:
-            vec = await self._embed_with_chunking(text)
+        dim = self._config.model_dimensions
+        for i, text in enumerate(texts):
+            try:
+                vec = await self._embed_with_chunking(text)
+            except (httpx.HTTPError, OSError, ValueError) as exc:
+                log.warning(
+                    "EMBED_SINGLE_FAIL: item %d/%d (%d chars) %s — zero vector",
+                    i,
+                    len(texts),
+                    len(text),
+                    type(exc).__name__,
+                )
+                vec = np.zeros(dim, dtype=np.float32)
             out.append(vec)
 
     async def _embed_with_chunking(self, text: str) -> np.ndarray:
         """Embed a single text, chunking if it exceeds server capacity.
 
         Returns L2-normalized vector regardless of path (short or chunked).
+        Raises ``httpx.HTTPError`` or ``ValueError`` on unrecoverable failure.
         """
         if len(text) <= _MAX_SINGLE_CHARS:
             resp = await self._client.post(
@@ -193,17 +240,15 @@ class HttpEmbedClient:
         Long queries are chunked and composed via position-weighted mean
         rather than truncated, preserving full semantic content.
         """
-        instruct = (
-            instruction
-            or "Given a web search query, retrieve relevant passages that answer the query"
-        )
-        prompt = f"Instruct: {instruct}\nQuery: {text}"
+        prompt = format_query_prompt(text, instruction or QUERY_INSTRUCTION_DEFAULT)
         if len(prompt) <= _MAX_SINGLE_CHARS:
-            return await self.embed_single(prompt)
+            batch = await self.embed_batch([prompt])
+            return batch[0]
         return await self._embed_with_chunking(prompt)
 
     async def close(self) -> None:
-        await self._client.aclose()
+        for client in self._clients:
+            await client.aclose()
 
 
 def _normalize(matrix: np.ndarray) -> np.ndarray:
