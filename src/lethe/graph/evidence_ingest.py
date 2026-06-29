@@ -14,7 +14,9 @@ Public interface:
 
 from __future__ import annotations
 
+import hashlib
 import logging
+import math
 import re
 from typing import TYPE_CHECKING, Final
 
@@ -25,8 +27,7 @@ from lethe.embed.batch_ops import batch_strengths, evidence_strength
 from lethe.embed.smooth import soft_gate, soft_gate_vec
 from lethe.embed.static_ops import (
     batch_cosine_similarity,
-    cosine_similarity,
-    normalize_cosine,
+    goal_alignment,
     normalize_cosine_batch,
 )
 from lethe.graph.schema import (
@@ -37,6 +38,7 @@ from lethe.graph.schema import (
     NodeType,
     ShortIdPrefix,
     is_empty_embedding,
+    new_node_id,
 )
 
 if TYPE_CHECKING:
@@ -56,6 +58,23 @@ _CHUNK_TARGET_CHARS: Final[int] = 500
 
 _CHUNK_GROWTH_STEP: Final[int] = 200
 """Increment to max_chars when chunk count exceeds _MAX_CHUNKS_PER_PAGE."""
+
+_GATE_REJECTION_THRESHOLD: Final[float] = 0.35
+"""Hard rejection floor for soft_gate output. Evidence with gate value
+below this is discarded entirely (not just attenuated). With ga_floor=0.62
+and temperature=10, this rejects evidence with GA < ~0.56, eliminating
+completely irrelevant content that passes the length filter."""
+
+_MIN_EVIDENCE_CHARS: Final[int] = 60
+"""Minimum body length for evidence to carry meaningful semantics.
+
+Short fragments (< 60 chars) produce unreliable embeddings due to
+dimensional concentration in high-D space — random short text gets
+cosine ~0.1-0.3 with any target, mapping to GA 0.55-0.65 after
+normalization. This spurious GA allows irrelevant snippets through
+the soft gate. Enforcing a length minimum eliminates this class of
+noise without affecting genuine evidence (which is always longer).
+"""
 
 _EVIDENCE_HEADER_RE: Final = re.compile(r"^(\[.*?\]\(https?://[^)]+\)):\s*")
 
@@ -84,8 +103,19 @@ def clean_for_embedding(text: str) -> str:
 
 
 def content_fingerprint(text: str) -> int:
-    """Dedup hash invariant to markdown formatting and punctuation."""
-    return hash(_DEDUP_STRIP_RE.sub(" ", text.lower()).strip())
+    """Dedup hash invariant to markdown formatting and punctuation.
+
+    Applies ``clean_for_embedding`` first so the fingerprint mirrors the
+    text that actually drives embedding similarity — two bodies that embed
+    identically also fingerprint identically.
+
+    Uses blake2b for deterministic, cross-process stability (Python's
+    built-in hash() is randomized per-process since PEP 456).
+    """
+    cleaned = clean_for_embedding(text)
+    canonical = _DEDUP_STRIP_RE.sub(" ", cleaned.lower()).strip()
+    digest = hashlib.blake2b(canonical.encode(), digest_size=8).digest()
+    return int.from_bytes(digest, "little", signed=True)
 
 
 def extract_evidence_url(content: str) -> str:
@@ -110,17 +140,32 @@ class EvidenceIndex:
 
     Mutable: call ``add()`` after ingesting new evidence so subsequent
     CallOps within the same iteration detect cross-call duplicates.
+    Excludes superseded evidence — dedup should not match onto dead nodes.
     """
 
-    __slots__ = ("_normed", "_ids")
+    __slots__ = ("_normed", "_ids", "_id_set")
 
     def __init__(self, all_nodes: dict[NodeId, NodeType]) -> None:
         ids: list[NodeId] = []
         embs: list[np.ndarray] = []
+        expected_dim: int | None = None
+        n_dim_skip = 0
         for nid, node in all_nodes.items():
-            if isinstance(node, EvidenceNode) and node.has_embedding:
+            if isinstance(node, EvidenceNode) and node.has_embedding and node.is_active:
+                dim = node.embedding.shape[0]
+                if expected_dim is None:
+                    expected_dim = dim
+                if dim != expected_dim:
+                    n_dim_skip += 1
+                    continue
                 ids.append(nid)
                 embs.append(node.embedding)
+        if n_dim_skip > 0:
+            log.warning(
+                "EVIDENCE_INDEX_DIM_MISMATCH: %d nodes skipped (dim≠%d)",
+                n_dim_skip,
+                expected_dim,
+            )
         if embs:
             mat = np.stack(embs)
             norms = np.linalg.norm(mat, axis=1, keepdims=True)
@@ -128,22 +173,51 @@ class EvidenceIndex:
         else:
             self._normed = np.empty((0, 0))
         self._ids = ids
+        self._id_set = set(ids)
+
+    def remove(self, nid: NodeId) -> None:
+        """Remove a superseded node from the index."""
+        if nid not in self._id_set:
+            return
+        idx = self._ids.index(nid)
+        self._ids.pop(idx)
+        self._id_set.discard(nid)
+        if self._normed.shape[0] > 1:
+            self._normed = np.delete(self._normed, idx, axis=0)
+        else:
+            self._normed = np.empty((0, self._normed.shape[1] if self._normed.ndim == 2 else 0))
 
     def add(self, nid: NodeId, emb: np.ndarray) -> None:
         """Register a freshly ingested evidence node for future dedup."""
         norm = float(np.linalg.norm(emb))
         if norm < 1e-8:
+            log.warning("EVINDEX_ZERO_NORM: skipping node %s — dedup index gap", nid)
+            return
+        if not math.isfinite(norm):
+            log.warning("EVIDENCE_INDEX_NAN: skipping node %s with non-finite embedding", nid)
             return
         normed = (emb / norm).reshape(1, -1)
         if self._normed.shape[0] == 0:
             self._normed = normed
+        elif self._normed.shape[1] != normed.shape[1]:
+            log.error(
+                "EVIDENCE_INDEX_DIM: node %s dim=%d vs index dim=%d — skipping",
+                nid,
+                normed.shape[1],
+                self._normed.shape[1],
+            )
+            return
         else:
             self._normed = np.vstack([self._normed, normed])
         self._ids.append(nid)
+        self._id_set.add(nid)
 
     def find_dup(self, candidate_emb: np.ndarray, threshold: float) -> NodeId:
         """Find the nearest existing node above threshold, or EMPTY_NODE_ID."""
         if self._normed.shape[0] == 0:
+            return EMPTY_NODE_ID
+        if not np.all(np.isfinite(candidate_emb)):
+            log.warning("DEDUP_NONFINITE: candidate embedding contains NaN/Inf")
             return EMPTY_NODE_ID
         c_norm = float(np.linalg.norm(candidate_emb))
         if c_norm < 1e-8:
@@ -151,7 +225,13 @@ class EvidenceIndex:
         sims = self._normed @ (candidate_emb / c_norm)
         best_idx = int(np.argmax(sims))
         if sims[best_idx] >= threshold:
-            return self._ids[best_idx]
+            dup_id = self._ids[best_idx]
+            log.debug(
+                "DEDUP_MATCH: sim=%.4f target=%s",
+                float(sims[best_idx]),
+                dup_id,
+            )
+            return dup_id
         return EMPTY_NODE_ID
 
 
@@ -166,7 +246,7 @@ async def make_evidence(
     precomputed_emb: np.ndarray = EMPTY_EMBEDDING,
 ) -> EvidenceNode:
     """Create an embedded EvidenceNode and persist it."""
-    ev_id = store.generate_node_id()
+    ev_id = new_node_id()
     ev_sid = store.next_short_id(ShortIdPrefix.EVIDENCE)
     resolved_et = embed_text or clean_for_embedding(content)
     ev_emb = (
@@ -184,6 +264,13 @@ async def make_evidence(
         source_description=source_description,
     )
     await store.create_node(tx, node)
+    log.debug(
+        "EVIDENCE_CREATED: sid=%s strength=%.3f emb_dim=%d src=%s",
+        ev_sid,
+        strength,
+        ev_emb.shape[0] if not is_empty_embedding(ev_emb) else 0,
+        source_description[:60],
+    )
     return node
 
 
@@ -210,12 +297,42 @@ async def ingest_evidence(
     if not content.strip():
         return ()
 
-    if len(content) >= _EMBED_CHUNK_THRESHOLD and is_empty_embedding(precomputed_emb):
+    _, body = split_evidence_header(content)
+    fp_text = body or content
+    chunk_text = body or content
+
+    if len(chunk_text.strip()) < _MIN_EVIDENCE_CHARS:
+        log.debug(
+            "INGEST_TOO_SHORT: body_len=%d min=%d src=%s",
+            len(chunk_text.strip()),
+            _MIN_EVIDENCE_CHARS,
+            source_description[:60],
+        )
+        return ()
+
+    if len(chunk_text) >= _EMBED_CHUNK_THRESHOLD:
+        if not is_empty_embedding(precomputed_emb):
+            log.debug(
+                "INGEST_RECHUNK_DISCARD: precomputed_emb discarded for %d-char body "
+                "(re-embedding per chunk) src=%s",
+                len(chunk_text),
+                source_description[:60],
+            )
         max_chars = _CHUNK_TARGET_CHARS
-        chunks = chunk_page(content, max_chars=max_chars)
+        chunks = chunk_page(chunk_text, max_chars=max_chars)
+        original_chunks = len(chunks)
         while len(chunks) > _MAX_CHUNKS_PER_PAGE:
-            max_chars = max(max_chars + _CHUNK_GROWTH_STEP, len(content) // _MAX_CHUNKS_PER_PAGE)
-            chunks = chunk_page(content, min_chars=max_chars // 3, max_chars=max_chars)
+            page_min = len(chunk_text) // _MAX_CHUNKS_PER_PAGE
+            max_chars = max(max_chars + _CHUNK_GROWTH_STEP, page_min)
+            chunks = chunk_page(chunk_text, min_chars=max_chars // 3, max_chars=max_chars)
+        if len(chunks) < original_chunks:
+            log.info(
+                "INGEST_RECHUNK: %d→%d chunks (max_chars=%d) src=%s",
+                original_chunks,
+                len(chunks),
+                max_chars,
+                source_description[:60],
+            )
         if len(chunks) > 1:
             return await _ingest_multi(
                 store,
@@ -230,8 +347,14 @@ async def ingest_evidence(
                 strength_ceil,
             )
 
-    h = content_fingerprint(content)
+    h = content_fingerprint(fp_text)
     if h in content_hashes:
+        log.debug(
+            "INGEST_HASH_DEDUP: content_len=%d fingerprint=%d src=%s",
+            len(content),
+            h,
+            source_description[:60],
+        )
         return ()
 
     resolved_et = embed_text or clean_for_embedding(content)
@@ -240,12 +363,42 @@ async def ingest_evidence(
         if not is_empty_embedding(precomputed_emb)
         else await embedder.embed_doc(resolved_et)
     )
+
+    if not np.all(np.isfinite(emb)):
+        content_hashes.add(h)
+        log.warning(
+            "INGEST_NONFINITE_EMBED: single-chunk skipped (NaN/Inf) fp=%d src=%s",
+            h,
+            source_description[:60],
+        )
+        return ()
+    emb_norm = float(np.linalg.norm(emb))
+    if emb_norm < 1e-8:
+        content_hashes.add(h)
+        log.warning(
+            "INGEST_ZERO_EMBED: single-chunk skipped (zero-norm) fp=%d src=%s",
+            h,
+            source_description[:60],
+        )
+        return ()
+    ga = goal_alignment(emb, goal_query_emb)
+    gate_val = soft_gate(ga, ga_floor)
+    strength = evidence_strength(ga, strength_floor, strength_ceil) * gate_val
+
+    if gate_val < _GATE_REJECTION_THRESHOLD:
+        content_hashes.add(h)
+        log.info(
+            "INGEST_GATED: ga=%.3f gate=%.6f floor=%.3f "
+            "emb_norm=%.4f fp=%d — evidence rejected by GA gate",
+            ga,
+            gate_val,
+            ga_floor,
+            emb_norm,
+            h,
+        )
+        return ()
+
     content_hashes.add(h)
-
-    raw_ga = cosine_similarity(emb, goal_query_emb)
-    ga = normalize_cosine(raw_ga)
-    strength = evidence_strength(ga, strength_floor, strength_ceil) * soft_gate(ga, ga_floor)
-
     ev = await make_evidence(
         store,
         tx,
@@ -255,6 +408,14 @@ async def ingest_evidence(
         source_description,
         embed_text=embed_text,
         precomputed_emb=emb,
+    )
+    log.debug(
+        "INGEST_OK: ev=%s ga=%.3f strength=%.3f content_len=%d src=%s",
+        ev.short_id,
+        ga,
+        strength,
+        len(content),
+        source_description[:60],
     )
     return (ev,)
 
@@ -273,43 +434,133 @@ async def _ingest_multi(
 ) -> tuple[EvidenceNode, ...]:
     """Batch ingest multiple chunks with vectorized GA scoring."""
     unique_chunks: list[str] = []
-    pending_hashes: list[int] = []
+    n_hash_dedup = 0
+    n_short = 0
     for chunk_text in chunks:
         if not chunk_text.strip():
             continue
-        h = content_fingerprint(chunk_text)
-        if h in content_hashes:
+        _, body = split_evidence_header(chunk_text)
+        raw_body = (body or chunk_text).strip()
+        if len(raw_body) < _MIN_EVIDENCE_CHARS:
+            n_short += 1
             continue
-        pending_hashes.append(h)
+        fp = content_fingerprint(body or chunk_text)
+        if fp in content_hashes:
+            n_hash_dedup += 1
+            continue
         unique_chunks.append(chunk_text)
+    if n_short > 0:
+        log.debug(
+            "INGEST_SHORT_CHUNKS: %d/%d chunks below min=%d src=%s",
+            n_short,
+            len(chunks),
+            _MIN_EVIDENCE_CHARS,
+            source_description[:60],
+        )
+    if n_hash_dedup > 0:
+        log.debug(
+            "INGEST_HASH_DEDUP_BATCH: %d/%d chunks rejected by hash dedup src=%s",
+            n_hash_dedup,
+            len(chunks),
+            source_description[:60],
+        )
     if not unique_chunks:
         return ()
 
     cleaned_chunks = [clean_for_embedding(c) for c in unique_chunks]
     chunk_embs = await embedder.embed_batch(cleaned_chunks)
-    for h in pending_hashes:
-        content_hashes.add(h)
 
     emb_mat = np.array(chunk_embs, dtype=np.float32)
     raw_cos = batch_cosine_similarity(emb_mat, goal_query_emb)
     chunk_gas = normalize_cosine_batch(raw_cos)
     base_strengths = batch_strengths(chunk_gas, strength_floor, strength_ceil)
     gates = soft_gate_vec(chunk_gas, ga_floor)
+
+    if len(emb_mat) >= 4:
+        norms_c = np.linalg.norm(emb_mat, axis=1, keepdims=True)
+        normed_mat = emb_mat / np.maximum(norms_c, 1e-8)
+        centroid = normed_mat.mean(axis=0)
+        c_norm = float(np.linalg.norm(centroid))
+        if c_norm > 1e-8:
+            centroid /= c_norm
+            centroid_sims = normed_mat @ centroid
+            spread = float(centroid_sims.std())
+            if spread > 0.05:
+                cutoff = max(float(np.percentile(centroid_sims, 15)), 0.3)
+                outlier_mask = centroid_sims < cutoff
+                n_outliers = int(outlier_mask.sum())
+                if n_outliers > 0:
+                    penalty = spread * spread
+                    gates[outlier_mask] *= penalty
+                    log.info(
+                        "INGEST_CENTROID: %d/%d chunks below cutoff=%.3f "
+                        "(spread=%.3f penalty=%.3f)",
+                        n_outliers,
+                        len(emb_mat),
+                        cutoff,
+                        spread,
+                        penalty,
+                    )
+
     effective_strengths = base_strengths * gates
 
+    n_gated = int((gates < _GATE_REJECTION_THRESHOLD).sum())
+    emb_norms = np.linalg.norm(emb_mat, axis=1)
+    norm_anomalies = int(((emb_norms < 0.9) | (emb_norms > 1.1)).sum())
+    if norm_anomalies > 0:
+        log.warning(
+            "INGEST_BATCH_ANOMALY: %d/%d chunks have abnormal emb norms "
+            "[min=%.3f max=%.3f mean=%.3f] — check embedding model",
+            norm_anomalies,
+            len(unique_chunks),
+            float(emb_norms.min()),
+            float(emb_norms.max()),
+            float(emb_norms.mean()),
+        )
+
     nodes: list[EvidenceNode] = []
-    for idx, (chunk_text, chunk_emb) in enumerate(zip(unique_chunks, chunk_embs, strict=True)):
-        if float(gates[idx]) < 1e-6:
+    for idx, chunk_text in enumerate(unique_chunks):
+        _, body = split_evidence_header(chunk_text)
+        fp = content_fingerprint(body or chunk_text)
+        if float(gates[idx]) < _GATE_REJECTION_THRESHOLD:
+            content_hashes.add(fp)
             continue
+        if float(emb_norms[idx]) < 1e-8 or not np.all(np.isfinite(emb_mat[idx])):
+            content_hashes.add(fp)
+            log.warning(
+                "INGEST_ZERO_EMBED: chunk %d/%d skipped (norm=%.4f) fp=%d",
+                idx,
+                len(unique_chunks),
+                float(emb_norms[idx]),
+                fp,
+            )
+            continue
+        content_hashes.add(fp)
         node = EvidenceNode(
-            id=store.generate_node_id(),
+            id=new_node_id(),
             short_id=store.next_short_id(ShortIdPrefix.EVIDENCE),
             content=chunk_text,
             embed_text=cleaned_chunks[idx],
             strength=float(effective_strengths[idx]),
-            embedding=chunk_emb,
+            embedding=emb_mat[idx],
             source_description=source_description,
         )
         await store.create_node(tx, node)
         nodes.append(node)
+
+    ga_persisted = chunk_gas[
+        [i for i, g in enumerate(gates) if float(g) >= 1e-6 and float(emb_norms[i]) >= 1e-8]
+    ]
+    log.info(
+        "INGEST_BATCH: chunks=%d unique=%d persisted=%d gated=%d "
+        "ga=[min=%.3f max=%.3f mean=%.3f] src=%s",
+        len(chunks),
+        len(unique_chunks),
+        len(nodes),
+        n_gated,
+        float(ga_persisted.min()) if len(ga_persisted) > 0 else 0.0,
+        float(ga_persisted.max()) if len(ga_persisted) > 0 else 0.0,
+        float(ga_persisted.mean()) if len(ga_persisted) > 0 else 0.0,
+        source_description[:60],
+    )
     return tuple(nodes)
