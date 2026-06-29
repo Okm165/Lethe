@@ -124,8 +124,8 @@ def convergence_score(
 class SharedSVD:
     """Shared SVD computation for one iteration's evidence matrix.
 
-    Energy-weighted SVD projection: coverage and reconstruction use
-    sᵢ²/Σsⱼ² weights so dominant singular directions contribute more.
+    Unweighted subspace projection: coverage measures the fraction of
+    a query's energy spanned by the evidence basis.
 
     Attributes:
         s: Singular values from mean-centered evidence SVD.
@@ -135,25 +135,21 @@ class SharedSVD:
     s: np.ndarray
     vt: np.ndarray
 
-    def _energy_weights(self) -> np.ndarray:
-        """Normalized squared singular values: sᵢ²/Σsⱼ²."""
-        s_sq = self.s**2
-        return (s_sq / float(s_sq.sum())).astype(np.float32)
-
     def coverage(self, x: np.ndarray) -> np.ndarray:
-        """Unweighted subspace projection coverage onto SVD basis.
+        """Singular-value-weighted subspace coverage onto SVD basis.
 
-        coverage(x) = Σᵢ (vᵢ·x)² / ‖x‖²
+        coverage(x) = Σᵢ wᵢ·(vᵢ·x)² / (‖x‖² · Σᵢ wᵢ)
+        where wᵢ = (sᵢ/s₁)² — relative variance captured by direction i.
 
-        Measures the fraction of x's energy that lies in the evidence
-        subspace, independent of singular value magnitudes. Reaches 1.0
-        when x is fully spanned by the evidence basis.
-        Energy weighting is reserved for reconstruct() (gap direction),
-        where dominant patterns should contribute more to the residual.
+        Unlike unweighted projection (which trivially reaches 1.0 at full
+        rank), this measures how much of x's energy aligns with the HIGH-
+        VARIANCE directions of the evidence. Poorly-represented directions
+        (small sᵢ) contribute little even if they span x — so vectors
+        aligned with under-explored evidence regions report low coverage.
 
-        Normalizing by ‖x‖² makes coverage a true fraction in [0,1]
-        regardless of input norm. Accepts (D,) or (N, D).
-        Returns shape (N,) or (1,) for single vector.
+        This keeps the gap mechanism active for large evidence sets (>D nodes)
+        where unweighted coverage saturates at 1.0 immediately.
+        Accepts (D,) or (N, D). Returns shape (N,) or (1,).
         """
         single = x.ndim == 1
         if single:
@@ -163,24 +159,16 @@ class SharedSVD:
             result: np.ndarray = np.zeros(x.shape[0], dtype=np.float32)
             return result
 
+        if not np.all(np.isfinite(x)):
+            return np.zeros(x.shape[0], dtype=np.float32)
+
         proj = x @ self.vt.T
-        raw = np.sum(proj**2, axis=1)
+        s_weights = (self.s / float(self.s[0])) ** 2
+        weighted_proj_sq = proj**2 * s_weights.reshape(1, -1)
+        raw = np.sum(weighted_proj_sq, axis=1)
         x_norms_sq = np.maximum(np.sum(x**2, axis=1), 1e-16)
-        return clamp01_vec((raw / x_norms_sq).astype(np.float32))
-
-    def reconstruct(self, x: np.ndarray) -> np.ndarray:
-        """Energy-weighted reconstruction of x from SVD subspace.
-
-        recon(x) = Σᵢ eᵢ×(vᵢ·x)×vᵢ
-
-        The residual (x - recon) points toward least-covered dimensions.
-        """
-        if float((self.s**2).sum()) < 1e-16:
-            return np.zeros_like(x)
-
-        energy_w = self._energy_weights()
-        projections = self.vt @ x
-        return (energy_w * projections.astype(np.float32)) @ self.vt.astype(np.float32)
+        max_coverage = float(np.sum(s_weights))
+        return clamp01_vec((raw / (x_norms_sq * max_coverage)).astype(np.float32))
 
 
 EMPTY_SVD: Final[SharedSVD] = SharedSVD(
@@ -224,16 +212,29 @@ def attention_weighted_ga(
     return float(np.dot(per_item_ga, combined_w) / combined_w.sum())
 
 
+_CENTERING_ENERGY_RATIO: float = 0.05
+"""When ‖centered‖_F / ‖embs‖_F < τ, the mean direction dominates.
+
+Near-duplicate evidence lives mostly along the mean; centered SVD
+misses it entirely. Below this ratio we prepend unit(mean) to the
+SVD basis so coverage/gap see the dominant direction. The ratio is
+Frobenius norm, not squared — linear in signal, not energy."""
+
+
 def compute_evidence_svd(
     evidence_embs: np.ndarray,
     min_n: int = 2,
 ) -> SharedSVD:
     """Compute shared SVD of mean-centered evidence matrix.
 
+    Hybrid basis: when centered energy is a small fraction of total
+    energy (near-duplicate evidence), prepend unit(mean) to the SVD
+    basis. This ensures coverage(goal) and gap(goal) reflect the
+    dominant evidence direction, not just inter-evidence variance.
+
     Always returns a valid SharedSVD. When data is insufficient or SVD
     fails, returns EMPTY_SVD — the algebraic zero that participates in
     all downstream math correctly (coverage → 0).
-    No caller ever receives None. No branching required downstream.
     """
     n = evidence_embs.shape[0]
     if n < min_n:
@@ -250,11 +251,38 @@ def compute_evidence_svd(
 
     tol = float(s[0]) * max(centered.shape) * float(np.finfo(s.dtype).eps)
     s_pos = s[s > tol]
-    if len(s_pos) == 0:
+
+    raw_norm = float(np.linalg.norm(evidence_embs, "fro"))
+    centered_norm = float(np.linalg.norm(centered, "fro"))
+    low_variance = raw_norm > 1e-12 and (centered_norm / raw_norm) < _CENTERING_ENERGY_RATIO
+
+    if len(s_pos) == 0 and not low_variance:
         return EMPTY_SVD
 
     nrank = len(s_pos)
-    return SharedSVD(s=s[:nrank], vt=vt[:nrank])
+    s_kept = s[:nrank] if nrank > 0 else np.array([], dtype=s.dtype)
+    vt_kept = vt[:nrank] if nrank > 0 else np.empty((0, vt.shape[1]), dtype=vt.dtype)
+
+    mean_norm = float(np.linalg.norm(mean_emb))
+    if low_variance and mean_norm > 1e-12:
+        mean_dir = (mean_emb / mean_norm).astype(vt.dtype).reshape(1, -1)
+        synthetic_s = raw_norm / math.sqrt(n)
+        if nrank > 0:
+            vt_kept = np.vstack([mean_dir, vt_kept])
+            s_kept = np.concatenate([np.array([synthetic_s], dtype=s.dtype), s_kept])
+        else:
+            vt_kept = mean_dir
+            s_kept = np.array([synthetic_s], dtype=s.dtype)
+
+    if s_kept.shape[0] == 0:
+        return EMPTY_SVD
+
+    if vt_kept.shape[0] > 1:
+        q, _ = np.linalg.qr(vt_kept.T, mode="reduced")
+        vt_kept = q.T.astype(vt.dtype)
+        s_kept = s_kept[: vt_kept.shape[0]]
+
+    return SharedSVD(s=s_kept, vt=vt_kept)
 
 
 _TRACKER_MAX_HISTORY: Final = 32

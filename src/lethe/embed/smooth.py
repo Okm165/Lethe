@@ -35,7 +35,10 @@ def budget_horizon(t: float, alpha: float = 5.0) -> float:
     """
     if alpha < 1e-12:
         return clamp01(t)
-    return clamp01(math.expm1(alpha * t) / math.expm1(alpha))
+    try:
+        return clamp01(math.expm1(alpha * t) / math.expm1(alpha))
+    except OverflowError:
+        return 1.0 if t > 0 else 0.0
 
 
 def soft_gate(value: float, threshold: float, temperature: float = 10.0) -> float:
