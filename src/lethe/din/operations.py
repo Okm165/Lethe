@@ -44,11 +44,6 @@ class UpdateOp:
     result_summary: str = ""
     embed_text: str = ""
 
-    @property
-    def marks_done(self) -> bool:
-        """True when result_summary has non-whitespace content."""
-        return bool(self.result_summary.strip())
-
 
 @dataclass(frozen=True, slots=True)
 class EvidenceOp:
@@ -164,8 +159,3 @@ class ParseResult:
 
     operations: tuple[DINOperation, ...]
     diagnostics: tuple[DINDiagnostic, ...]
-
-    @property
-    def is_clean(self) -> bool:
-        """True when operations were produced and no errors remain."""
-        return bool(self.operations) and not self.diagnostics

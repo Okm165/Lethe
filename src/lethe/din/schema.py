@@ -36,7 +36,7 @@ class CreateTask(_Frozen):
     description: str = Field(min_length=1)
     embed_text: str = Field(
         min_length=1,
-        description="Concise semantic label to surface related content in context",
+        description="Concise factual claim summarizing the content",
     )
     prompt: str = ""
     antifocus: str = ""
@@ -163,6 +163,7 @@ def _redact_numeric_constraints(schema: object) -> object:
     return schema
 
 
-SCHEMA_JSON: Final[str] = json.dumps(
-    _redact_numeric_constraints(LLMResponseSchema.model_json_schema()), indent=2
-)
+GUIDED_SCHEMA: Final = LLMResponseSchema.model_json_schema()
+"""Full JSON schema for vLLM guided decoding (xgrammar token-level constraint)."""
+
+SCHEMA_JSON: Final[str] = json.dumps(_redact_numeric_constraints(GUIDED_SCHEMA), indent=2)
