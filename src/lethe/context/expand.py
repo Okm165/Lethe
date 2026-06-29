@@ -6,9 +6,11 @@ and SIMILAR_TO edges.
 
 Transition weights: w_ij = exp(tau * k_ij) / sum_k exp(tau * k_ik).
 Structural edges: k_ij = normalize_cosine(cos(emb_i, emb_j)) ∈ [0, 1].
-SIMILAR_TO edges: k_ij = c·h + (1-c)·sim·(1-contra) where
-    h = support·(1-contra). Contradiction penalizes both the NLI
-    term and the cosine fallback (degrades to sim·(1-contra)).
+SIMILAR_TO edges: k_ij = (c·h + (1-c)·sim·(1-contra)) · gate
+    where h = support·(1-contra) and gate = (1 - σ(conf)·indep).
+    The sigmoid σ(conf) smoothly ramps from 0 to 1 around conf=0.3,
+    preventing low-confidence neutral NLI from suppressing bridges. Below
+    is too noisy to trust — degrade to pure cosine instead of amplifying it.
 All transition logits live on [0, 1] for commensurate softmax scales.
 
 Seeds = {task, parent, done children},
@@ -23,11 +25,12 @@ import math
 import numpy as np
 
 from lethe.config.config import ContextConfig  # noqa: TCH001
-from lethe.embed.static_ops import cosine_similarity, normalize_cosine
+from lethe.embed.static_ops import cosine_similarity, goal_alignment, normalize_cosine
 from lethe.graph.schema import (
     CandidateNode,
     Edge,
     EdgeType,
+    EvidenceNode,
     NodeId,
     NodeType,
     TaskNode,
@@ -43,6 +46,26 @@ rather than edge-type heuristics. Content relevance decisions come from
 embeddings alone — structural topology only determines reachability.
 """
 
+_PRODUCED_SIM_BASE: float = 0.55
+"""Structural bias for PRODUCED (task→evidence) edges.
+
+Task descriptions and evidence chunks operate at different granularity,
+so raw cosine(task_emb, chunk_emb) is often 0.2–0.4 despite structural
+certainty. The smooth blend `base + (1-base) * sim` ensures structural
+edges always carry meaningful PPR mass while still differentiating by
+embedding relevance — unlike a hard floor which collapses the gradient.
+"""
+
+_INDEP_GATE_CONF_TAU: float = 8.0
+"""Softmax temperature for independence gate confidence activation.
+
+At low NLI confidence (mostly-neutral), independence carries little
+discriminative signal and would penalize low-conf edges below the
+cosine fallback. The smooth activation `conf_weight = 1 / (1 + exp(-τ(conf - 0.3)))`
+ramps the independence gate in gradually: near-zero at conf=0.1,
+half-active at conf=0.3, fully active at conf≥0.5.
+"""
+
 
 def expand(
     task: TaskNode,
@@ -51,6 +74,7 @@ def expand(
     goal_emb: np.ndarray,
     ctx_cfg: ContextConfig,
     edges: tuple[Edge, ...] = (),
+    budget_pressure: float = 0.0,
 ) -> tuple[CandidateNode, ...]:
     """Expand context from weighted multi-seed set using PPR.
 
@@ -59,8 +83,14 @@ def expand(
     NLI kernel degrades to stored similarity when confidence=0.
     Seeds: current task + parent + terminal children (via SUBTASK_OF).
     Each seed weighted by goal_alignment².
+
+    budget_pressure modulates effective top_k: at p=0 uses full top_k,
+    at p=1 narrows to 40% of top_k. This smoothly focuses context as
+    the session converges — fewer candidates means the knapsack packs
+    deeper (more VERBATIM content per node) rather than broader.
     """
-    top_k = ctx_cfg.ppr_top_k
+    pressure_scale = 1.0 - 0.6 * budget_pressure * budget_pressure
+    top_k = max(50, int(ctx_cfg.ppr_top_k * pressure_scale))
     damping = ctx_cfg.ppr_damping
     max_iter = ctx_cfg.ppr_max_iter
     tolerance = ctx_cfg.ppr_tolerance
@@ -122,6 +152,18 @@ def expand(
 
         last_residual = float(np.sum(np.abs(new_scores - scores)))
         scores = new_scores
+        if not np.all(np.isfinite(scores)):
+            n_nan = int(np.sum(~np.isfinite(scores)))
+            log.error(
+                "PPR_NAN: %d/%d scores non-finite at iter %d — "
+                "replacing with uniform (check edge properties for NaN)",
+                n_nan,
+                n,
+                it,
+            )
+            scores = np.full(n, 1.0 / n)
+            iters_run = it + 1
+            break
         if last_residual < tolerance:
             iters_run = it + 1
             break
@@ -138,21 +180,49 @@ def expand(
         )
 
     ranked = np.argsort(-scores)
-    seed_indices = frozenset(idx_map[nid] for nid in seed_ids if nid in idx_map)
+    seed_indices = frozenset(idx_map[nid] for nid in seed_ids)
     top_set = set(ranked[:top_k].tolist())
     top_set.update(seed_indices)
     final_indices = np.array(sorted(top_set, key=lambda i: -scores[i]))
+    if len(final_indices) > top_k:
+        log.debug(
+            "PPR_SEED_EXPAND: seeds pushed candidates %d→%d (top_k=%d)",
+            top_k,
+            len(final_indices),
+            top_k,
+        )
 
     n_seeds = int(np.sum(seed_weights > 1e-8))
     n_with_emb = sum(1 for nid in node_list if all_nodes[nid].has_embedding)
     top5_scores = [float(scores[ranked[i]]) for i in range(min(5, n))]
+
+    uniform_score = 1.0 / n
+    n_reachable = int(np.sum(scores > uniform_score * 0.1))
+    n_ev_total = sum(1 for nid in node_list if isinstance(all_nodes[nid], EvidenceNode))
+    n_ev_reachable = sum(
+        1
+        for i, nid in enumerate(node_list)
+        if isinstance(all_nodes[nid], EvidenceNode) and scores[i] > uniform_score * 0.1
+    )
+    if n_ev_total >= 10 and n_ev_reachable < n_ev_total * 0.3:
+        log.warning(
+            "PPR_FRAGMENTED: only %d/%d evidence nodes reachable (>0.1×uniform) — "
+            "graph is disconnected, SIMILAR_TO bridges may be insufficient",
+            n_ev_reachable,
+            n_ev_total,
+        )
+
     log.debug(
-        "PPR: iters=%d nodes=%d(emb=%d) edges=%d seeds=%d top5=%s",
+        "PPR: iters=%d nodes=%d(emb=%d) edges=%d seeds=%d reachable=%d/%d(ev=%d/%d) top5=%s",
         iters_run,
         n,
         n_with_emb,
         n_edges_adj,
         n_seeds,
+        n_reachable,
+        n,
+        n_ev_reachable,
+        n_ev_total,
         [f"{s:.4f}" for s in top5_scores],
     )
     return _build_candidates(
@@ -177,9 +247,11 @@ def _build_weighted_adjacency(
       w_ij = exp(tau * k_ij) / sum_k exp(tau * k_ik)
 
     Structural edges: k_ij = normalize_cosine(cos(emb_i, emb_j)) ∈ [0, 1].
-    SIMILAR_TO edges: k_ij = c·h + (1-c)·sim·(1-contra) where h = support·(1-contra).
-      Contradiction penalizes both the NLI term and the cosine fallback,
-      so contradicting neighbors are universally suppressed in the walk.
+    SIMILAR_TO edges: k_ij = (c·h + (1-c)·sim·(1-contra)) · gate
+      where h = support·(1-contra) and gate = (1 - σ(conf)·indep).
+      σ(conf) is a smooth sigmoid ramp around conf=0.3, preventing
+      low-conf neutral NLI from suppressing bridges more aggressively
+      than absent NLI.
     Unembedded structural edges: k_ij = 0.5 (neutral).
     All logits on [0, 1] before softmax for commensurate scales.
     """
@@ -198,8 +270,15 @@ def _build_weighted_adjacency(
                 sim = normalize_cosine(cosine_similarity(emb_i, emb_j))
             else:
                 sim = _UNEMBEDDED_SIM
+            is_provenance = isinstance(node_i, TaskNode) != isinstance(node_j, TaskNode)
+            if is_provenance:
+                sim = _PRODUCED_SIM_BASE + (1.0 - _PRODUCED_SIM_BASE) * sim
             neighbors_i = raw.setdefault(i, {})
             neighbors_i[j] = max(neighbors_i.get(j, 0.0), sim)
+
+    n_gate_active = 0
+    n_gate_bypassed = 0
+    kernel_values: list[float] = []
 
     for edge in edges:
         if edge.etype != EdgeType.SIMILAR_TO:
@@ -211,7 +290,15 @@ def _build_weighted_adjacency(
         p = edge.props
         contra_pen = 1.0 - p.contradiction
         h = p.support * contra_pen
-        sim = p.confidence * h + (1.0 - p.confidence) * p.similarity * contra_pen
+        conf_weight = 1.0 / (1.0 + math.exp(-_INDEP_GATE_CONF_TAU * (p.confidence - 0.3)))
+        indep_gate = 1.0 - conf_weight * p.independence
+        if conf_weight > 0.5:
+            n_gate_active += 1
+        else:
+            n_gate_bypassed += 1
+        raw_k = (p.confidence * h + (1.0 - p.confidence) * p.similarity * contra_pen) * indep_gate
+        sim = max(0.0, min(1.0, raw_k))
+        kernel_values.append(sim)
         neighbors_i = raw.setdefault(ei, {})
         neighbors_i[ej] = max(neighbors_i.get(ej, 0.0), sim)
         neighbors_j = raw.setdefault(ej, {})
@@ -225,6 +312,48 @@ def _build_weighted_adjacency(
         exp_total = sum(exp_vals.values())
         if exp_total > 1e-10:
             result[i] = tuple((j, v / exp_total) for j, v in exp_vals.items())
+
+    n_structural = sum(len(adjacency.get(nid, ())) for nid in node_list if idx_map.get(nid) in raw)
+    n_similar = sum(1 for e in edges if e.etype == EdgeType.SIMILAR_TO)
+    n_isolated = sum(1 for i in range(len(node_list)) if i not in result)
+    all_weights = [w for neighbors in result.values() for _, w in neighbors]
+    if all_weights:
+        w_arr = np.array(all_weights)
+        log.debug(
+            "PPR_EDGE_MIX: structural=%d similar=%d nodes_with_nbrs=%d/%d "
+            "isolated=%d weights=[min=%.4f mean=%.4f max=%.4f std=%.4f]",
+            n_structural,
+            n_similar,
+            len(result),
+            len(node_list),
+            n_isolated,
+            float(w_arr.min()),
+            float(w_arr.mean()),
+            float(w_arr.max()),
+            float(w_arr.std()),
+        )
+    else:
+        log.debug(
+            "PPR_EDGE_MIX: structural=%d similar=%d — no weighted transitions (all isolated)",
+            n_structural,
+            n_similar,
+        )
+    if kernel_values:
+        k_arr = np.array(kernel_values)
+        log.debug(
+            "PPR_NLI_KERNEL: edges=%d gate_active=%d gate_bypassed=%d "
+            "kernel=[min=%.4f mean=%.4f max=%.4f] "
+            "weak(<0.1)=%d mid(0.1-0.5)=%d strong(>0.5)=%d",
+            len(kernel_values),
+            n_gate_active,
+            n_gate_bypassed,
+            float(k_arr.min()),
+            float(k_arr.mean()),
+            float(k_arr.max()),
+            int(np.sum(k_arr < 0.1)),
+            int(np.sum((k_arr >= 0.1) & (k_arr <= 0.5))),
+            int(np.sum(k_arr > 0.5)),
+        )
     return result
 
 
@@ -270,8 +399,7 @@ def _seed_weight(node: NodeType, goal_emb: np.ndarray) -> float:
     """
     if not node.has_embedding or goal_emb.shape[0] == 0:
         return _UNEMBEDDED_SIM * _UNEMBEDDED_SIM + 0.01
-    raw_ga = cosine_similarity(node.embedding, goal_emb)
-    ga = normalize_cosine(raw_ga)
+    ga = goal_alignment(node.embedding, goal_emb)
     return ga * ga + 0.01
 
 
