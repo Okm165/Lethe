@@ -52,8 +52,10 @@ _COMPOSE_BASE: Final[str] = (
     "Source data excerpts carry [source: ...] attributions with title and URL. When you "
     "state a specific fact drawn from an excerpt, attribute it inline with a markdown "
     "link so every claim is traceable. Commit exact values rather than hedging.\n\n"
-    "Some source data may be off-topic noise sharing keywords with the subject. Use "
-    "your judgment to skip irrelevant content silently.\n\n"
+    "COVERAGE RULE: Every section below represents a distinct research dimension. "
+    "You MUST address every section, even briefly. If a section seems off-topic, "
+    "state so explicitly rather than omitting it — silent omission produces "
+    "incomplete answers.\n\n"
     "Use markdown headers for structure. Never fabricate data that isn't in the sources."
 )
 
@@ -146,26 +148,28 @@ def collect_sections(
         if not isinstance(node, TaskNode):
             return
 
+        kids = children_of.get(node_id, [])
+        if kids:
+            for child_id in sorted(kids, key=str):
+                _walk(child_id)
+            evs = produced_by.get(node_id, [])
+            if node.is_done and node.result_summary:
+                content = node.result_summary
+                if evs:
+                    content += _evidence_appendix(evs)
+                sections.append((node, content))
+            elif evs:
+                top = sorted(evs, key=lambda e: e.strength, reverse=True)[:_MAX_EVIDENCE_PER_TASK]
+                content = "\n".join(_evidence_line(ev, _EVIDENCE_APPENDIX_CHARS) for ev in top)
+                sections.append((node, content))
+            return
+
         if node.is_done and node.result_summary:
             content = node.result_summary
             evs = produced_by.get(node_id, [])
             if evs:
                 content += _evidence_appendix(evs)
             sections.append((node, content))
-            return
-
-        kids = children_of.get(node_id, [])
-        if kids:
-            for child_id in kids:
-                _walk(child_id)
-            # Root's own evidence supplements children — the initial research
-            # session often produces high-value evidence that children don't
-            # duplicate (e.g. specific identifiers from landing pages).
-            if node_id == root_id:
-                evs = produced_by.get(node_id, [])
-                if evs and sections:
-                    first_task, first_content = sections[0]
-                    sections[0] = (first_task, first_content + _evidence_appendix(evs))
             return
 
         evs = produced_by.get(node_id, [])
@@ -202,7 +206,7 @@ def _mmr_order(
     similarity ordering. Cross-prefix (doc×query) would optimize for
     retrieval relevance, not composition coherence.
     """
-    from lethe.embed.static_ops import cosine_similarity, normalize_cosine
+    from lethe.embed.static_ops import cosine_similarity, goal_alignment
 
     remaining = list(tasks)
     ordered: list[TaskNode] = []
@@ -212,7 +216,7 @@ def _mmr_order(
         best_idx = 0
         for i, t in enumerate(remaining):
             emb = _best_emb(t)
-            relevance = normalize_cosine(cosine_similarity(emb, goal_emb))
+            relevance = goal_alignment(emb, goal_emb)
             if ordered:
                 raw_sim = max(cosine_similarity(emb, _best_emb(sel)) for sel in ordered)
                 max_sim = max(0.0, min(1.0, raw_sim))
@@ -262,17 +266,23 @@ async def assemble_answer(
     ordered_sections = tuple((t, content_by_id[t.id]) for t in ordered_tasks)
 
     context_budget = int(config.llm_server.n_ctx * config.context.context_ratio)
+    max_chars = context_budget * 3
+    capped_sections = tuple(
+        (t, content[:max_chars]) if len(content) > max_chars else (t, content)
+        for t, content in ordered_sections
+    )
     groups = group_by_budget(
-        ordered_sections,
+        capped_sections,
         context_budget,
         token_fn=lambda s: estimate_tokens(s[1]),
     )
 
-    log.debug(
-        "ASSEMBLE: sections=%d groups=%d budget=%d",
+    log.info(
+        "ASSEMBLE: sections=%d groups=%d budget=%d topics=[%s]",
         len(sections),
         len(groups),
         context_budget,
+        ", ".join(t.description[:40] for t, _ in capped_sections),
     )
 
     composed_parts: list[str] = []
@@ -289,7 +299,7 @@ async def assemble_answer(
         else:
             system = _COMPOSE_BASE
         if system_instructions:
-            sections_text += f"\n\n---\nOUTPUT FORMAT:\n{system_instructions}"
+            system += f"\n\nOUTPUT FORMAT:\n{system_instructions}"
         resp = await llm.complete_no_think(system, sections_text)
         composed_parts.append(resp.response_text)
 

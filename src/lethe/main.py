@@ -27,21 +27,25 @@ from lethe.drivers.browser import BrowserClient
 from lethe.drivers.stt import STTClient
 from lethe.embed.client import HttpEmbedClient
 from lethe.embed.signals import INITIAL_SIGNALS, IterationSignals
+from lethe.embed.static_ops import cosine_similarity
 from lethe.graph.indexes import sync_similar_edges
 from lethe.graph.queries import get_all_edges, get_all_nodes_map
 from lethe.graph.schema import (
     TERMINAL_STATUSES,
+    EdgeType,
+    EvidenceNode,
     NodeId,
     NodeLabel,
     ShortIdPrefix,
     TaskNode,
     TaskPatch,
     TaskStatus,
+    new_node_id,
 )
 from lethe.graph.store import GraphStore, ImmutableNodeError, NodeNotFoundError
 from lethe.llm.client import HttpLLMClient, LLMResponseError
 from lethe.llm.embed_text import reformulate_goal
-from lethe.loop.budget_mgr import BudgetManager
+from lethe.loop.budget_mgr import BudgetManager, SignalFreshness, TerminationReason
 from lethe.loop.iterate import SessionDeps, iterate
 from lethe.search import BoundedCrawlProvider, ResearchEngine, SearXNGProvider
 from lethe.tools.executor import IdempotencyStore
@@ -83,19 +87,25 @@ def _connect_neo4j(cfg: Neo4jConfig) -> neo4j.AsyncDriver:
 
 
 async def _probe_health(base_url: str) -> bool:
-    """Check if a service responds successfully at /health."""
-    try:
-        async with httpx.AsyncClient(timeout=_HEALTH_PROBE_TIMEOUT) as client:
-            resp = await client.get(f"{base_url}/health")
-        return resp.is_success
-    except (OSError, httpx.HTTPError) as exc:
-        log.warning(
-            "HEALTH_PROBE_FAIL: url=%s/health err=%s(%s)",
-            base_url,
-            type(exc).__name__,
-            exc,
-        )
-        return False
+    """Try /health then /healthz on each URL — handles comma-separated backends."""
+    urls = [u.strip() for u in base_url.split(",") if u.strip()]
+    if not urls:
+        urls = [base_url]
+    for url in urls:
+        try:
+            async with httpx.AsyncClient(timeout=_HEALTH_PROBE_TIMEOUT) as client:
+                for path in ("/health", "/healthz"):
+                    resp = await client.get(f"{url}{path}")
+                    if resp.is_success:
+                        return True
+        except (OSError, httpx.HTTPError) as exc:
+            log.warning(
+                "HEALTH_PROBE_FAIL: url=%s err=%s(%s)",
+                url,
+                type(exc).__name__,
+                exc,
+            )
+    return False
 
 
 async def _finalize_graph(
@@ -160,13 +170,7 @@ async def _finalize_graph(
     async with store.transaction() as tx:
         final_nodes = await get_all_nodes_map(tx)
         final_edges = await get_all_edges(tx)
-        await sync_similar_edges(
-            tx,
-            final_nodes,
-            threshold=similar_threshold,
-            typed_edges=final_edges,
-            nli_config=nli_config,
-        )
+    await sync_similar_edges(store, final_nodes, similar_threshold, nli_config, final_edges)
 
 
 async def run(goal: str, config: Config, *, system_instructions: str = "") -> str:
@@ -177,6 +181,7 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
     are stored separately and injected at the final LLM composition stage where
     format compliance matters. No serializing/deserializing.
     """
+    config.validate()
     session_t0 = time.perf_counter()
     log.info(
         "SESSION_START: goal='%s' (len=%d) budget=[iters=%d wall=%.0fs] n_ctx=%d",
@@ -211,9 +216,23 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
         if not await _probe_health(config.nli.base_url):
             raise RuntimeError(f"NLI server unreachable at {config.nli.base_url}")
 
+        stt_healthy = await _probe_health(config.media.stt_url)
+        if not stt_healthy:
+            log.warning(
+                "HEALTH_STT_UNAVAIL: STT at %s unreachable — "
+                "video transcription will fail silently",
+                config.media.stt_url,
+            )
+        searxng_ok = await _probe_health(config.searxng.base_url)
+        if not searxng_ok:
+            log.warning(
+                "HEALTH_SEARXNG_UNAVAIL: SearXNG at %s unreachable — web research will fail",
+                config.searxng.base_url,
+            )
+
         await store.clear_session()
 
-        root_task_id = store.generate_node_id()
+        root_task_id = new_node_id()
         root_sid = store.next_short_id(ShortIdPrefix.TASK)
         goal_text = await reformulate_goal(goal, llm)
         goal_doc_emb = await embedder.embed_doc(goal_text)
@@ -222,15 +241,31 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
             instruction="Given a reasoning objective, retrieve tasks and evidence"
             " that advance this goal",
         )
-        from lethe.embed.static_ops import cosine_similarity as _cos_sim
-
+        doc_norm = float(np.linalg.norm(goal_doc_emb))
+        query_norm = float(np.linalg.norm(goal_query_emb))
+        cross_sim = cosine_similarity(goal_doc_emb, goal_query_emb)
         log.debug(
-            "BOOTSTRAP: doc_emb_norm=%.4f query_emb_norm=%.4f cos(doc,query)=%.4f goal_len=%d",
-            float(np.linalg.norm(goal_doc_emb)),
-            float(np.linalg.norm(goal_query_emb)),
-            _cos_sim(goal_doc_emb, goal_query_emb),
+            "BOOTSTRAP: doc_emb_norm=%.4f query_emb_norm=%.4f cos(doc,query)=%.4f "
+            "goal_len=%d reformulated_len=%d dim=%d",
+            doc_norm,
+            query_norm,
+            cross_sim,
+            len(goal),
             len(goal_text),
+            goal_doc_emb.shape[0],
         )
+        if doc_norm < 0.9 or doc_norm > 1.1:
+            log.warning(
+                "BOOTSTRAP_ANOMALY: doc_emb_norm=%.4f (expected ~1.0) — "
+                "embedding model may be misconfigured",
+                doc_norm,
+            )
+        if cross_sim < 0.3:
+            log.warning(
+                "BOOTSTRAP_ANOMALY: doc/query cross-prefix sim=%.4f (very low) — "
+                "goal reformulation may have diverged from original intent",
+                cross_sim,
+            )
 
         root = TaskNode(
             id=root_task_id,
@@ -269,6 +304,7 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
             stt,
             page_timeout_ms=config.media.page_timeout_ms,
             stt_max_duration_s=config.media.stt_max_duration_s,
+            proxy_url=config.media.proxy_url,
         )
         research_engine = ResearchEngine(
             provider=raw_provider,
@@ -295,7 +331,9 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
         prev_signals: IterationSignals = INITIAL_SIGNALS
         prev_continuation_note = ""
         prev_zero_yield = 0
+        freshness = SignalFreshness.FRESH
         selection_counts: dict[NodeId, int] = {}
+        total_selections: dict[NodeId, int] = {}
         total_ops = 0
         total_errors = 0
         term_reason = "unknown"
@@ -307,6 +345,7 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
                 elapsed,
                 root_status,
                 prev_signals,
+                freshness=freshness,
             )
             if term:
                 log.info(
@@ -324,7 +363,7 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
                 ctx=session_deps,
                 budget=budget,
                 prev_signals=prev_signals,
-                selection_counts=selection_counts,
+                selection_counts=total_selections,
                 prev_continuation_note=prev_continuation_note,
                 prev_zero_yield=prev_zero_yield,
                 session_pressure=budget.pressure,
@@ -336,10 +375,41 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
                     "all tasks resolved, nothing left to explore",
                     budget.iterations_completed,
                 )
-                term_reason = "no_ready_tasks"
+                term_reason = TerminationReason.NO_READY_TASKS.value
                 break
 
-            selection_counts[result.task_id] = selection_counts.get(result.task_id, 0) + 1
+            if result.ops_applied > 0:
+                selection_counts[result.task_id] = selection_counts.get(result.task_id, 0) + 1
+            total_selections[result.task_id] = total_selections.get(result.task_id, 0) + 1
+            n_sel = total_selections[result.task_id]
+            n_productive = selection_counts.get(result.task_id, 0)
+            _DEAD_TASK_THRESHOLD = 8
+            if n_sel >= 4 and n_productive == 0:
+                log.warning(
+                    "DEAD_TASK: task=%s selected %d/%d times but 0 productive — "
+                    "task may be ill-defined or dependencies unsatisfied",
+                    result.task_id,
+                    n_sel,
+                    _DEAD_TASK_THRESHOLD,
+                )
+                if n_sel >= _DEAD_TASK_THRESHOLD:
+                    log.warning(
+                        "CIRCUIT_BREAKER: auto-failing task=%s after %d "
+                        "unproductive selections — prevents infinite stall",
+                        result.task_id,
+                        n_sel,
+                    )
+                    async with store.transaction() as tx_cb:
+                        await store.update_node(
+                            tx_cb,
+                            result.task_id,
+                            TaskPatch(
+                                status=TaskStatus.FAILED,
+                                result_summary=(
+                                    f"Auto-failed: selected {n_sel} times with no progress"
+                                ),
+                            ),
+                        )
             total_ops += result.ops_applied
             total_errors += result.errors
 
@@ -350,31 +420,118 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
                 if budget.convergence > 0.45
                 else "exploring"
             )
+
+            if result.ops_applied == 0 and result.errors > 0:
+                log.warning(
+                    "DATA_FLOW_ISSUE: iter=%d zero ops with %d errors — "
+                    "check LLM output parsing and graph write integrity",
+                    budget.iterations_completed,
+                    result.errors,
+                )
+            if (
+                result.evidence_delta == 0
+                and result.ops_applied > 0
+                and budget.iterations_completed >= 3
+            ):
+                log.warning(
+                    "EVIDENCE_STALL: iter=%d applied %d ops but Δevidence=0 — "
+                    "operations may be pure task management without new research",
+                    budget.iterations_completed,
+                    result.ops_applied,
+                )
+
+            substantive = result.evidence_delta > 0 or result.ops_applied > 0
+            freshness = (
+                SignalFreshness.FRESH
+                if substantive and result.errors == 0
+                else SignalFreshness.STALE
+            )
+            if freshness is SignalFreshness.STALE:
+                log.debug(
+                    "SIGNALS_STALE: iter=%d evidence_delta=%d ops=%d errors=%d — "
+                    "plateau recording deferred",
+                    budget.iterations_completed,
+                    result.evidence_delta,
+                    result.ops_applied,
+                    result.errors,
+                )
+            prev_signals = result.signals
             log.info(
                 "PROGRESS: iter=%d/%d [%s] | convergence=%.0f%% pressure=%.0f%% "
-                "budget=%.0f%% spent | graph=[tasks=%d(done=%d) evidence=%d] | "
-                "ops_this_iter=%d errors=%d",
+                "budget=%.0f%% spent | ga=%.3f nov=%.3f stab=%.3f | "
+                "graph=[tasks=%d(done=%d) evidence=%d] | "
+                "ops=%d errors=%d tokens=%d",
                 budget.iterations_completed,
                 budget.budget_iterations,
                 phase,
                 budget.convergence * 100.0,
                 budget.pressure * 100.0,
                 budget.progress * 100.0,
+                prev_signals.goal_alignment,
+                prev_signals.novelty,
+                prev_signals.stability_ema,
                 result.n_tasks,
                 result.n_tasks_done,
                 result.n_evidence,
                 result.ops_applied,
                 result.errors,
+                budget.tokens_spent,
             )
-
-            prev_signals = result.signals
             prev_continuation_note = result.continuation_note
             prev_zero_yield = result.zero_yield_calls
+            budget.record_zero_yield(
+                result.zero_yield_calls,
+                evidence_delta=result.evidence_delta,
+            )
 
             async with store.transaction() as tx:
                 root_node = await store.get_node(tx, root_task_id, NodeLabel.TASK)
                 assert isinstance(root_node, TaskNode)
                 root_status = root_node.status
+
+        async with store.transaction() as tx_stats:
+            pre_assembly_nodes = await get_all_nodes_map(tx_stats)
+            pre_assembly_edges = await get_all_edges(tx_stats)
+
+        edge_type_counts: dict[str, int] = {}
+        for e in pre_assembly_edges:
+            edge_type_counts[e.etype.value] = edge_type_counts.get(e.etype.value, 0) + 1
+        n_ev_final = sum(
+            1 for n in pre_assembly_nodes.values() if isinstance(n, EvidenceNode) and n.is_active
+        )
+        n_tasks_final = sum(1 for n in pre_assembly_nodes.values() if isinstance(n, TaskNode))
+        n_done_final = sum(
+            1 for n in pre_assembly_nodes.values() if isinstance(n, TaskNode) and n.is_done
+        )
+        n_similar = edge_type_counts.get("SIMILAR_TO", 0)
+        n_produced = edge_type_counts.get("PRODUCED", 0)
+        n_nli_enriched = sum(
+            1
+            for e in pre_assembly_edges
+            if e.etype == EdgeType.SIMILAR_TO and e.props.confidence > 0.01
+        )
+        n_nli_zero = n_similar - n_nli_enriched
+        log.info(
+            "PRE_ASSEMBLY_GRAPH: tasks=%d(done=%d) evidence=%d "
+            "edges=[produced=%d similar=%d(nli_enriched=%d nli_zero=%d) "
+            "total=%d] reason=%s",
+            n_tasks_final,
+            n_done_final,
+            n_ev_final,
+            n_produced,
+            n_similar,
+            n_nli_enriched,
+            n_nli_zero,
+            len(pre_assembly_edges),
+            term_reason,
+        )
+        if n_similar > 0 and n_nli_zero > n_similar * 0.8:
+            log.warning(
+                "NLI_HEALTH_FINAL: %d/%d SIMILAR_TO edges have zero NLI confidence — "
+                "NLI server may have been unreachable or circuit-broken during session",
+                n_nli_zero,
+                n_similar,
+            )
 
         try:
             final = await assemble_answer(
@@ -419,8 +576,6 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
     finally:
         if research_engine is not None:
             await research_engine.close()
-        if crawler is not None:
-            await crawler.close()
         if stt is not None:
             await stt.close()
         if browser is not None:
