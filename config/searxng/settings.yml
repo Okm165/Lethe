@@ -1,19 +1,11 @@
 use_default_settings:
   engines:
     keep_only:
-      # General search — primary engines
-      - google
-      - brave
+      # General web — only engines proven to work headless without API keys
       - bing
-      - duckduckgo
-      - qwant
-      - startpage
-      - mojeek
       # News
-      - duckduckgo news
       - bing news
-      - google news
-      # Academic (API-based, reliable)
+      # Academic (API-based, may rate-limit but suspension handles recovery)
       - arxiv
       - crossref
       - semantic scholar
@@ -30,17 +22,17 @@ general:
 
 search:
   safe_search: 0
-  autocomplete: "duckduckgo"
+  autocomplete: ""
   default_lang: "en"
-  ban_time_on_fail: 2
-  max_ban_time_on_fail: 10
+  ban_time_on_fail: 600
+  max_ban_time_on_fail: 7200
   suspended_times:
-    SearxEngineAccessDenied: 5
-    SearxEngineCaptcha: 10
-    SearxEngineTooManyRequests: 5
-    cf_SearxEngineCaptcha: 10
-    cf_SearxEngineAccessDenied: 10
-    recaptcha_SearxEngineCaptcha: 10
+    SearxEngineAccessDenied: 3600
+    SearxEngineCaptcha: 86400
+    SearxEngineTooManyRequests: 600
+    cf_SearxEngineCaptcha: 86400
+    cf_SearxEngineAccessDenied: 3600
+    recaptcha_SearxEngineCaptcha: 86400
   formats:
     - html
     - json
@@ -55,95 +47,48 @@ ui:
   static_use_hash: true
 
 engines:
-  - name: google
-    disabled: false
-    timeout: 20
-    weight: 1.2
-    retry_on_http_error: true
-
-  - name: brave
-    disabled: false
-    timeout: 20
-    weight: 1.0
-    retry_on_http_error: true
-
   - name: bing
     disabled: false
     timeout: 20
-    weight: 1.0
-    retry_on_http_error: true
-
-  - name: duckduckgo
-    disabled: false
-    timeout: 20
-    weight: 1.0
-    retry_on_http_error: true
-
-  - name: startpage
-    disabled: false
-    timeout: 20
-    weight: 0.8
-    retry_on_http_error: true
-
-  - name: mojeek
-    disabled: false
-    timeout: 20
-    weight: 0.5
-    retry_on_http_error: true
-
-  - name: qwant
-    disabled: false
-    timeout: 20
-    weight: 0.5
-    retry_on_http_error: true
-
-  - name: duckduckgo news
-    disabled: false
-    timeout: 25
+    weight: 1.5
     retry_on_http_error: true
 
   - name: bing news
     disabled: false
     timeout: 25
-    retry_on_http_error: true
-
-  - name: google news
-    disabled: false
-    timeout: 25
-    retry_on_http_error: true
+    weight: 0.8
 
   - name: arxiv
-    timeout: 25
-    retry_on_http_error: true
+    timeout: 30
+    weight: 1.2
 
   - name: crossref
-    timeout: 25
-    retry_on_http_error: true
+    timeout: 30
+    weight: 1.0
 
   - name: semantic scholar
-    timeout: 25
-    retry_on_http_error: true
+    timeout: 30
+    weight: 1.0
 
   - name: stackoverflow
-    timeout: 25
-    retry_on_http_error: true
+    timeout: 20
+    weight: 0.5
 
   - name: github
-    timeout: 25
-    retry_on_http_error: true
+    timeout: 20
+    weight: 0.5
 
   - name: wikipedia
-    timeout: 25
-    retry_on_http_error: true
+    timeout: 20
+    weight: 0.8
 
   - name: wikidata
-    timeout: 25
-    retry_on_http_error: true
+    timeout: 20
+    weight: 0.5
 
 outgoing:
-  request_timeout: 30
+  request_timeout: 35
   max_request_timeout: 60
-  max_ban_time_on_fail: 5
-  pool_maxsize: 20
-  pool_connections: 20
-  retry_on_http_error: true
+  pool_maxsize: 15
+  pool_connections: 15
+  using_tor_proxy: false
