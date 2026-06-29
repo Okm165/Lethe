@@ -17,10 +17,11 @@ Relationships:
 from __future__ import annotations
 
 import re
+import uuid
 from dataclasses import dataclass, field, fields
 from enum import Enum
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Final, NewType
+from typing import TYPE_CHECKING, Final, Literal, NewType
 
 if TYPE_CHECKING:
     from collections.abc import Mapping
@@ -39,6 +40,12 @@ ShortId = NewType("ShortId", str)
 
 EMPTY_NODE_ID: Final[NodeId] = NodeId("")
 
+
+def new_node_id() -> NodeId:
+    """Generate a UUID-based globally unique node identifier."""
+    return NodeId(str(uuid.uuid4()))
+
+
 # Sentinels for "no embedding computed yet" — distinct from zero vectors
 EMPTY_EMBEDDING: Final[np.ndarray] = np.empty(0, dtype=np.float32)
 EMPTY_EMBEDDING_2D: Final[np.ndarray] = np.empty((0, 0), dtype=np.float32)
@@ -47,8 +54,33 @@ _EMPTY_RELS: Final[MappingProxyType[NodeId, list[str]]] = MappingProxyType({})
 
 
 def is_empty_embedding(emb: np.ndarray) -> bool:
-    """Check if embedding is the empty sentinel or a zero vector."""
-    return emb.shape == (0,) or float(np.linalg.norm(emb)) < 1e-8
+    """Check if embedding is the empty sentinel, zero vector, or non-finite."""
+    if emb.shape == (0,):
+        return True
+    if not np.all(np.isfinite(emb)):
+        return True
+    return float(np.linalg.norm(emb)) < 1e-8
+
+
+_CONTROL_RE: Final = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_ZERO_WIDTH_RE: Final = re.compile(r"[\u200b-\u200f\u2028-\u202f\ufeff\u2060\u180e]")
+
+
+def din_escape(s: str) -> str:
+    """Escape characters that would break DIN line-oriented quoted strings.
+
+    Handles: backslash, double-quote, newline, tab, carriage return,
+    null bytes, C0 control characters, and Unicode zero-width/separator chars.
+    """
+    s = _ZERO_WIDTH_RE.sub("", s)
+    s = _CONTROL_RE.sub("", s)
+    return (
+        s.replace("\\", "\\\\")
+        .replace('"', '\\"')
+        .replace("\n", "\\n")
+        .replace("\t", " ")
+        .replace("\r", "")
+    )
 
 
 _CHARS_PER_TOKEN: Final[int] = 3
@@ -126,23 +158,26 @@ class ShortIdPrefix(Enum):
 class EdgeProps:
     """Typed edge properties for SIMILAR_TO edges.
 
-    NLI scores (support, contradiction, confidence) default to 0.0,
-    triggering graceful degradation at all consumer sites:
-    PPR kernel κ = c·h + (1-c)·sim·(1-contra) collapses to sim when
-    all NLI fields are zero (contra=0 → multiplier is 1).
-    DIN annotations require confidence > 0.5 to emit.
+    Primary scores (support, contradiction, confidence) drive the PPR
+    kernel: κ = c·h + (1−c)·sim·(1−contra). Independence gates the
+    kernel. Equivalence (min entailment both directions) informs MIG
+    redundancy: true paraphrases get full penalty, subsumptions don't.
     """
 
     similarity: float = 0.0
     support: float = 0.0
     contradiction: float = 0.0
     confidence: float = 0.0
+    independence: float = 0.0
+    equivalence: float = 0.0
 
     def __post_init__(self) -> None:
         _validate_unit_float(self.similarity, "similarity")
         _validate_unit_float(self.support, "support")
         _validate_unit_float(self.contradiction, "contradiction")
         _validate_unit_float(self.confidence, "confidence")
+        _validate_unit_float(self.independence, "independence")
+        _validate_unit_float(self.equivalence, "equivalence")
 
 
 @dataclass(frozen=True, slots=True)
@@ -233,14 +268,16 @@ class TaskNode:
         GIST includes only the description and first-sentence RESULT.
         """
         status_tag = f" st={self.status.value}" if self.is_terminal else ""
-        line = f'=TASK {self.short_id} "{self.description}"{status_tag}'
-        if verbosity == Verbosity.VERBATIM and self.prepared_prompt:
-            line += f'\n  >PROMPT "{self.prepared_prompt}"'
-        if verbosity == Verbosity.VERBATIM and self.antifocus:
-            line += f'\n  >ANTI "{self.antifocus}"'
+        line = f'=TASK {self.short_id} "{din_escape(self.description)}"{status_tag}'
+        if self.prepared_prompt:
+            prompt_text = gist(self.prepared_prompt, verbosity, max_chars=200)
+            line += f'\n  >PROMPT "{din_escape(prompt_text)}"'
+        if self.antifocus:
+            anti_text = gist(self.antifocus, verbosity, max_chars=120)
+            line += f'\n  >ANTI "{din_escape(anti_text)}"'
         if self.result_summary:
             summary = gist(self.result_summary, verbosity)
-            line += f'\n  >RESULT "{summary}"'
+            line += f'\n  >RESULT "{din_escape(summary)}"'
         if rels and self.id in rels:
             for rel_line in rels[self.id]:
                 line += f"\n{rel_line}"
@@ -287,11 +324,11 @@ class EvidenceNode:
         rels: Mapping[NodeId, list[str]] = _EMPTY_RELS,
     ) -> str:
         """Render this evidence as a DIN-Read ``>EVI`` line for the LLM prompt."""
-        content = gist(self.content, verbosity, max_chars=400)
+        content = gist(self.content, verbosity, max_chars=800)
         sup = " SUPERSEDED" if self.superseded else ""
         sid = f" {self.short_id}" if self.short_id else ""
-        src = f' src="{self.source_description}"' if self.source_description else ""
-        line = f'  >EVI{sid}{src} "{content}"{sup}'
+        src = f' src="{din_escape(self.source_description)}"' if self.source_description else ""
+        line = f'  >EVI{sid}{src} "{din_escape(content)}"{sup}'
         if rels and self.id in rels:
             for rel_line in rels[self.id]:
                 line += f"\n{rel_line}"
@@ -336,33 +373,17 @@ class TaskPatch:
         """Convert set fields to store-compatible dict."""
         return _sparse_patch_props(self)
 
-    @property
-    def is_empty(self) -> bool:
-        """True when no fields are set — applying this patch is a no-op."""
-        return (
-            self.status is None and self.result_summary is None and self.result_embedding is None
-        )
-
-    @classmethod
-    def compose_full(
-        cls,
-        synthesis: str,
-        parent_status: TaskStatus,
-        result_embedding: np.ndarray,
-    ) -> TaskPatch:
-        """Build patch for FULL bottom-up composition."""
-        return cls(
-            result_summary=synthesis,
-            status=parent_status,
-            result_embedding=result_embedding,
-        )
-
 
 @dataclass(frozen=True, slots=True)
 class EvidencePatch:
-    """Sparse typed update for EvidenceNode."""
+    """Sparse typed update for EvidenceNode.
 
-    superseded: bool | None = None
+    ``superseded`` is ``Literal[True]`` only — evidence lifecycle is
+    one-way (active → superseded). Set to ``True`` to mark superseded,
+    leave as ``None`` for no-op (sparse patch convention).
+    """
+
+    superseded: Literal[True] | None = None
 
     def to_props(self) -> dict[str, object]:
         return _sparse_patch_props(self)
@@ -387,13 +408,15 @@ class CandidateNode:
         if self.pagerank_score < 0.0:
             raise ValueError("pagerank_score must be >= 0")
 
-    def estimated_tokens(self, verbosity: Verbosity = Verbosity.VERBATIM) -> int:
+    def estimated_tokens(self, verbosity: Verbosity = Verbosity.VERBATIM, n_rels: int = 0) -> int:
         """Estimated serialized token count at the given verbosity.
 
         Derived from actual serialize_context output — no separate char
         model to keep in sync. Floor of 5 accounts for DIN protocol overhead.
+        ``n_rels`` adds ~6 tokens per relationship line (e.g. ``>SUPPORTS e-a3f1``).
         """
-        return estimate_tokens(self.node.serialize_context(verbosity), floor=5)
+        base = estimate_tokens(self.node.serialize_context(verbosity), floor=5)
+        return base + n_rels * 6
 
 
 @dataclass(frozen=True, slots=True)
@@ -401,6 +424,7 @@ class Subgraph:
     """Output of knapsack packing — selected nodes with verbosity assignments."""
 
     nodes: tuple[tuple[CandidateNode, Verbosity], ...]
+    node_scores: tuple[tuple[NodeId, float], ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
