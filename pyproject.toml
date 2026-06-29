@@ -65,10 +65,6 @@ reportUnknownVariableType = "warning"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = [
-    "integration: requires external services (Neo4j, llama.cpp)",
-    "llm: requires running LLM server",
-]
 asyncio_mode = "auto"
 
 [dependency-groups]
