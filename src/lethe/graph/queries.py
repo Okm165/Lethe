@@ -9,6 +9,8 @@ detect_cycles, task_depth_weights, typed iterators.
 
 from __future__ import annotations
 
+import logging
+import math
 from typing import TYPE_CHECKING, cast
 
 import numpy as np
@@ -28,6 +30,8 @@ from lethe.graph.schema import (
     TaskNode,
 )
 from lethe.graph.store import record_to_node
+
+log = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -157,22 +161,15 @@ async def get_all_nodes_map(
     return nodes
 
 
-_PPR_REVERSE_TYPES: frozenset[str] = frozenset(
-    {
-        EdgeType.SUBTASK_OF.value,
-        EdgeType.SUPERSEDES.value,
-    }
-)
-
-
 async def get_adjacency_map(
     tx: Tx,
 ) -> dict[NodeId, tuple[NodeId, ...]]:
     """Build adjacency list for PPR expansion.
 
-    Forward edges for all types, plus reverse edges for SUBTASK_OF
-    and SUPERSEDES so PPR mass flows from superseded nodes to
-    synthesis nodes. Self-loops and SIMILAR_TO excluded.
+    Bidirectional edges for PRODUCED and SUBTASK_OF (evidence can reach
+    its parent task and siblings via task hub). Forward-only for other
+    types. Self-loops and SIMILAR_TO excluded (SIMILAR_TO handled separately
+    via NLI-weighted transition kernels in ``expand``).
     """
     result = await tx.run(
         "MATCH (a:Node)-[r]->(b:Node) RETURN a.id AS src, b.id AS tgt, type(r) AS rtype"
@@ -185,7 +182,7 @@ async def get_adjacency_map(
         if rtype == EdgeType.SIMILAR_TO.value or src == tgt:
             continue
         adj.setdefault(src, []).append(tgt)
-        if rtype in _PPR_REVERSE_TYPES:
+        if rtype in (EdgeType.SUBTASK_OF.value, EdgeType.PRODUCED.value):
             adj.setdefault(tgt, []).append(src)
     return {k: tuple(v) for k, v in adj.items()}
 
@@ -212,6 +209,8 @@ async def get_all_edges(tx: Tx) -> tuple[Edge, ...]:
                     support=_float_prop(raw_props, "support"),
                     contradiction=_float_prop(raw_props, "contradiction"),
                     confidence=_float_prop(raw_props, "confidence"),
+                    independence=_float_prop(raw_props, "independence"),
+                    equivalence=_float_prop(raw_props, "equivalence"),
                 ),
             )
         )
@@ -219,43 +218,58 @@ async def get_all_edges(tx: Tx) -> tuple[Edge, ...]:
 
 
 def _float_prop(props: dict[str, object], key: str) -> float:
-    """Extract a [0,1] float from Neo4j relationship properties, clamped."""
+    """Extract a [0,1] float from Neo4j relationship properties, clamped.
+
+    Non-finite values (NaN, ±Inf) collapse to 0.0 to prevent
+    downstream NaN propagation through PPR transition weights.
+    """
     val = props.get(key, 0.0)
     f = float(val) if isinstance(val, (int, float)) else 0.0
+    if not math.isfinite(f):
+        return 0.0
     return max(0.0, min(1.0, f))
 
 
 def extract_evidence_data(
     all_nodes: dict[NodeId, NodeType],
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Extract evidence embeddings and strengths. Returns (embs [N×D], strengths [N])."""
+    """Extract evidence embeddings and strengths. Returns (embs [N×D], strengths [N]).
+
+    Guards against mixed embedding dimensions (model change, partial
+    failure rows) — mismatched dims are skipped with a warning instead
+    of crashing np.stack.
+    """
     embs: list[np.ndarray] = []
     strengths: list[float] = []
+    expected_dim: int | None = None
+    n_dim_skip = 0
     for ev in _iter_evidence(all_nodes):
         if ev.has_embedding and ev.is_active:
+            dim = ev.embedding.shape[0]
+            if expected_dim is None:
+                expected_dim = dim
+            if dim != expected_dim:
+                n_dim_skip += 1
+                continue
             embs.append(ev.embedding)
             strengths.append(ev.strength)
+    if n_dim_skip > 0:
+        log.warning(
+            "EXTRACT_DIM_MISMATCH: %d evidence nodes skipped (dim≠%d)",
+            n_dim_skip,
+            expected_dim,
+        )
     if not embs:
         return EMPTY_EMBEDDING_2D, EMPTY_EMBEDDING
     return np.stack(embs), np.array(strengths, dtype=np.float32)
 
 
-def extract_all_embeddings(
-    all_nodes: dict[NodeId, NodeType],
-) -> np.ndarray:
-    """All node embeddings for novelty computation. Returns (L×D)."""
-    embs = [n.embedding for n in all_nodes.values() if n.has_embedding]
-    if not embs:
-        return EMPTY_EMBEDDING_2D
-    return np.stack(embs)
-
-
 def detect_cycles(
     edges: tuple[Edge, ...],
-) -> tuple[NodeId, ...] | None:
+) -> tuple[NodeId, ...]:
     """Detect cycles in SUBTASK_OF / DEPENDS_ON edges via DFS.
 
-    Returns the cycle path if found, None if DAG is acyclic.
+    Returns the cycle path if found, empty tuple if DAG is acyclic.
     Called after apply_graph_ops to guard graph integrity.
     """
     adj: dict[NodeId, list[NodeId]] = {}
@@ -270,7 +284,7 @@ def detect_cycles(
     color: dict[NodeId, int] = {n: WHITE for n in nodes_in_graph}
     parent: dict[NodeId, NodeId | None] = {}
 
-    def _dfs(u: NodeId) -> tuple[NodeId, ...] | None:
+    def _dfs(u: NodeId) -> tuple[NodeId, ...]:
         color[u] = GRAY
         for v in adj.get(u, []):
             if color.get(v, WHITE) == GRAY:
@@ -286,17 +300,17 @@ def detect_cycles(
             if color.get(v, WHITE) == WHITE:
                 parent[v] = u
                 result = _dfs(v)
-                if result is not None:
+                if result:
                     return result
         color[u] = BLACK
-        return None
+        return ()
 
     for node in nodes_in_graph:
         if color[node] == WHITE:
             result = _dfs(node)
-            if result is not None:
+            if result:
                 return result
-    return None
+    return ()
 
 
 def task_depth_weights(
@@ -327,4 +341,13 @@ def task_depth_weights(
                     nxt.append(child)
         frontier = nxt
 
-    return {nid: 1.0 / (1.0 + d) for nid, d in depths.items()}
+    weights = {nid: 1.0 / (1.0 + d) for nid, d in depths.items()}
+    n_orphans = len(task_ids - set(depths))
+    if n_orphans > 0:
+        log.warning(
+            "DEPTH_ORPHANS: %d/%d tasks unreachable from root "
+            "— will get near-zero selection weight",
+            n_orphans,
+            len(task_ids),
+        )
+    return weights

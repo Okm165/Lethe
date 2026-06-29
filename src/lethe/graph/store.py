@@ -80,14 +80,11 @@ class GraphStore:
 
     def __init__(self, driver: AsyncDriver) -> None:
         self._driver: _Driver = cast("_Driver", driver)
-
-    def _session(self) -> AsyncSession:
-        """Open a neo4j session."""
-        return self._driver.session()
+        self._used_short_ids: set[str] = set()
 
     async def initialize(self) -> None:
         """Create constraints and indexes if they don't exist."""
-        async with self._session() as session:
+        async with self._driver.session() as session:
             await session.run(
                 "CREATE CONSTRAINT node_id_unique IF NOT EXISTS "
                 "FOR (n:Node) REQUIRE n.id IS UNIQUE"
@@ -101,16 +98,28 @@ class GraphStore:
             await session.run(
                 "CREATE INDEX evidence_short_id IF NOT EXISTS FOR (n:Evidence) ON (n.short_id)"
             )
+            result = await session.run(
+                "MATCH (n:Node) WHERE n.short_id IS NOT NULL RETURN n.short_id AS sid"
+            )
+            records = await result.data()
+            for rec in records:
+                self._used_short_ids.add(rec["sid"])
+            if records:
+                log.info("SHORT_ID_HYDRATE: loaded %d existing short IDs", len(records))
 
     def next_short_id(self, prefix: ShortIdPrefix) -> ShortId:
-        """Generate hex short IDs: t-a3f1, e-7c0b, etc."""
-        hex4 = uuid.uuid4().hex[:4]
-        return ShortId(f"{prefix.value}-{hex4}")
-
-    @staticmethod
-    def generate_node_id() -> NodeId:
-        """Generate a UUID-based globally unique node identifier."""
-        return NodeId(str(uuid.uuid4()))
+        """Generate hex short IDs with collision retry: t-a3f1, e-7c0b, etc."""
+        used = self._used_short_ids
+        for _ in range(10):
+            hex4 = uuid.uuid4().hex[:4]
+            sid = f"{prefix.value}-{hex4}"
+            if sid not in used:
+                used.add(sid)
+                return ShortId(sid)
+        hex6 = uuid.uuid4().hex[:6]
+        sid = f"{prefix.value}-{hex6}"
+        used.add(sid)
+        return ShortId(sid)
 
     @asynccontextmanager
     async def transaction(self) -> AsyncGenerator[AsyncTransaction]:
@@ -121,7 +130,7 @@ class GraphStore:
         stub typing issues. Handles pre-rolled-back transactions
         gracefully (e.g. from cycle detection).
         """
-        async with self._session() as session:
+        async with self._driver.session() as session:
             tx = await session.begin_transaction()
             try:
                 yield tx
@@ -205,12 +214,12 @@ class GraphStore:
         self,
         tx: Tx,
         edge: Edge,
-    ) -> None:
+    ) -> bool:
         """Create a typed edge between two nodes.
 
-        Raises ``ValueError`` if either endpoint node is missing (MATCH yields
-        zero rows). Callers create edges within the same transaction as their
-        nodes, so a missing endpoint indicates a logic bug.
+        Returns True on success, False if either endpoint is missing.
+        Logs a warning instead of crashing — a single missing edge should
+        not abort the entire research session.
         """
         props = _edge_props_to_dict(edge.props)
         result = await tx.run(
@@ -223,19 +232,34 @@ class GraphStore:
         )
         record = await result.single()
         if record is None:
-            raise ValueError(
-                f"EDGE_MISS: {edge.etype.value} {str(edge.src)[:12]}→{str(edge.tgt)[:12]}"
-                " — endpoint node missing"
+            src_check = await tx.run("MATCH (n:Node {id: $id}) RETURN n.id", id=str(edge.src))
+            tgt_check = await tx.run("MATCH (n:Node {id: $id}) RETURN n.id", id=str(edge.tgt))
+            has_src = await src_check.single() is not None
+            has_tgt = await tgt_check.single() is not None
+            missing = []
+            if not has_src:
+                missing.append(f"src={str(edge.src)[:12]}")
+            if not has_tgt:
+                missing.append(f"tgt={str(edge.tgt)[:12]}")
+            log.warning(
+                "EDGE_MISS: %s %s→%s — missing: %s (edge skipped)",
+                edge.etype.value,
+                str(edge.src)[:12],
+                str(edge.tgt)[:12],
+                ", ".join(missing) or "both matched but MERGE failed",
             )
+            return False
+        return True
 
     async def clear_session(self) -> None:
         """Wipe all graph data and session state for a fresh start.
 
         Retries on transient Neo4j errors (e.g. deadlock during concurrent access).
         """
+        self._used_short_ids.clear()
         for attempt in range(3):
             try:
-                async with self._session() as session:
+                async with self._driver.session() as session:
                     await session.run("MATCH (n) DETACH DELETE n")
                 return
             except Neo4jError as exc:
@@ -291,7 +315,14 @@ def _node_to_props(node: NodeType) -> Neo4jProps:
     """Convert a node dataclass to a Neo4j-compatible property dict."""
     props: Neo4jProps = {}
     for k, v in _asdict_typed(node).items():
-        props[k] = _serialize_prop(v)
+        serialized = _serialize_prop(v)
+        if isinstance(v, np.ndarray) and serialized == [] and not is_empty_embedding(v):
+            log.warning(
+                "EMB_CORRUPT_NODE: sid=%s id=%s — non-finite embedding persisted as empty",
+                node.short_id,
+                node.id,
+            )
+        props[k] = serialized
     return props
 
 
@@ -299,6 +330,14 @@ def _serialize_prop(v: object) -> object:
     """Convert a single dataclass field value to Neo4j-compatible type."""
     if isinstance(v, np.ndarray):
         emb = np.array(v, dtype=np.float32)
+        if not is_empty_embedding(emb) and not np.all(np.isfinite(emb)):
+            log.warning(
+                "EMB_NON_FINITE_WRITE: dim=%d nan=%d inf=%d — persisting empty",
+                emb.shape[0],
+                int(np.isnan(emb).sum()),
+                int(np.isinf(emb).sum()),
+            )
+            return []
         return [] if is_empty_embedding(emb) else emb.tolist()
     if isinstance(v, Enum):
         return v.value
@@ -315,13 +354,20 @@ Embedding = np.ndarray[tuple[int], np.dtype[np.float32]]
 
 
 def _extract_emb(props: Neo4jProps, key: str) -> Embedding:
-    """Extract a float32 embedding array from Neo4j record props."""
+    """Extract a float32 embedding array from Neo4j record props.
+
+    Non-finite values (NaN, Inf) are replaced with zero vectors to prevent
+    downstream algebra corruption from persisted bad data.
+    """
     raw = props.get(key)
-    if isinstance(raw, np.ndarray):
-        return np.array(raw, dtype=np.float32)
-    if isinstance(raw, list) and raw:
-        return np.array(raw, dtype=np.float32)
-    return EMPTY_EMBEDDING
+    if isinstance(raw, np.ndarray) or (isinstance(raw, list) and raw):
+        arr = np.array(raw, dtype=np.float32)
+    else:
+        return EMPTY_EMBEDDING
+    if not np.all(np.isfinite(arr)):
+        log.warning("EMB_NON_FINITE: key=%s dim=%d — replacing with empty", key, arr.shape[0])
+        return EMPTY_EMBEDDING
+    return arr
 
 
 @overload
@@ -335,12 +381,22 @@ def record_to_node(props: Neo4jProps, label: NodeLabel) -> NodeType:
 
     if label == NodeLabel.TASK:
         r_arr = _extract_emb(props, "result_embedding")
+        raw_status = _s(props, "status", TaskStatus.PENDING.value)
+        try:
+            status = TaskStatus(raw_status)
+        except ValueError:
+            log.warning(
+                "CORRUPT_STATUS: node=%s raw='%s' — defaulting to PENDING",
+                node_id,
+                raw_status,
+            )
+            status = TaskStatus.PENDING
         return TaskNode(
             id=node_id,
             short_id=ShortId(_s(props, "short_id")),
             description=_s(props, "description"),
             embed_text=_s(props, "embed_text"),
-            status=TaskStatus(_s(props, "status", TaskStatus.PENDING.value)),
+            status=status,
             result_summary=_s(props, "result_summary"),
             prepared_prompt=_s(props, "prepared_prompt"),
             antifocus=_s(props, "antifocus"),
@@ -348,11 +404,13 @@ def record_to_node(props: Neo4jProps, label: NodeLabel) -> NodeType:
             result_embedding=r_arr,
             created_at=_f(props, "created_at"),
         )
+    raw_strength = _f(props, "strength", 0.5)
+    clamped_strength = max(0.0, min(1.0, raw_strength))
     return EvidenceNode(
         id=node_id,
         content=_s(props, "content"),
         embed_text=_s(props, "embed_text"),
-        strength=_f(props, "strength", 0.5),
+        strength=clamped_strength,
         source_description=_s(props, "source_description"),
         short_id=ShortId(_s(props, "short_id")),
         embedding=emb_arr,
