@@ -3,8 +3,8 @@
 Neo4j reads: ready_set, get_snapshot, get_children, get_all_nodes_map,
 get_adjacency_map, get_all_edges.
 
-In-memory derivations: extract_* (embedding matrices for signals),
-detect_cycles, task_depth_weights, typed iterators.
+In-memory derivations: extract_evidence_data (embedding matrices for
+signals), detect_cycles, task_depth_weights, typed iterators.
 """
 
 from __future__ import annotations
@@ -64,33 +64,37 @@ def _iter_evidence(all_nodes: dict[NodeId, NodeType]) -> Iterator[EvidenceNode]:
     return _iter_by_type(all_nodes, EvidenceNode)
 
 
-async def ready_set(tx: Tx) -> tuple[TaskNode, ...]:
+async def ready_set(tx: Tx, session_id: str = "") -> tuple[TaskNode, ...]:
     """Return tasks eligible for selection.
 
     A task is "ready" when:
     - status is PENDING or ACTIVE
-    - all incoming DEPENDS_ON source nodes have status DONE
-    - either has no children, OR at least 1 child is done/failed
+    - all DEPENDS_ON dependency targets are terminal (DONE or FAILED)
+    - either has no children, OR at least 1 child is terminal
       (enables partial composition while siblings still run)
     """
     result = await tx.run(
         """
         MATCH (t:Task)
         WHERE t.status IN ['pending', 'active']
+        AND ($sid = '' OR t.session_id = $sid)
         AND NOT EXISTS {
             MATCH (t)-[:DEPENDS_ON]->(dep:Task)
             WHERE NOT dep.status IN ['done', 'failed']
+            AND ($sid = '' OR dep.session_id = $sid)
         }
         AND (
-            NOT EXISTS { MATCH (:Task)-[:SUBTASK_OF]->(t) }
+            NOT EXISTS { MATCH (c:Task)-[:SUBTASK_OF]->(t) WHERE $sid = '' OR c.session_id = $sid }
             OR EXISTS {
                 MATCH (child:Task)-[:SUBTASK_OF]->(t)
                 WHERE child.status IN ['done', 'failed']
+                AND ($sid = '' OR child.session_id = $sid)
             }
         )
         RETURN t
         ORDER BY t.created_at ASC
-        """
+        """,
+        sid=session_id,
     )
 
     tasks: list[TaskNode] = []
@@ -100,7 +104,7 @@ async def ready_set(tx: Tx) -> tuple[TaskNode, ...]:
     return tuple(tasks)
 
 
-async def get_snapshot(tx: Tx) -> GraphSnapshot:
+async def get_snapshot(tx: Tx, session_id: str = "") -> GraphSnapshot:
     """Build an immutable graph snapshot for DIN validation.
 
     Includes Task and Evidence short_id→NodeId mappings so that
@@ -108,12 +112,15 @@ async def get_snapshot(tx: Tx) -> GraphSnapshot:
     """
     short_id_map: dict[ShortId, NodeId] = {}
 
-    _LABEL_QUERIES: tuple[str, ...] = (
-        "MATCH (t:Task) RETURN t.short_id AS sid, t.id AS nid",
-        "MATCH (e:Evidence) WHERE e.short_id IS NOT NULL RETURN e.short_id AS sid, e.id AS nid",
-    )
-    for cypher in _LABEL_QUERIES:
-        result = await tx.run(cypher)
+    for cypher in (
+        "MATCH (t:Task) WHERE t.short_id IS NOT NULL AND t.short_id <> ''"
+        " AND ($sid = '' OR t.session_id = $sid)"
+        " RETURN t.short_id AS sid, t.id AS nid",
+        "MATCH (e:Evidence) WHERE e.short_id IS NOT NULL AND e.short_id <> ''"
+        " AND ($sid = '' OR e.session_id = $sid)"
+        " RETURN e.short_id AS sid, e.id AS nid",
+    ):
+        result = await tx.run(cypher, sid=session_id)
         async for record in result:
             sid = ShortId(str(record["sid"]))
             nid = NodeId(str(record["nid"]))
@@ -125,11 +132,15 @@ async def get_snapshot(tx: Tx) -> GraphSnapshot:
 async def get_children(
     tx: Tx,
     parent_id: NodeId,
+    session_id: str = "",
 ) -> tuple[TaskNode, ...]:
     """Get all child tasks (SUBTASK_OF) for a parent."""
     result = await tx.run(
-        "MATCH (child:Task)-[:SUBTASK_OF]->(parent:Task {id: $id}) RETURN child",
+        "MATCH (child:Task)-[:SUBTASK_OF]->(parent:Task {id: $id})"
+        " WHERE $sid = '' OR child.session_id = $sid"
+        " RETURN child",
         id=str(parent_id),
+        sid=session_id,
     )
 
     children: list[TaskNode] = []
@@ -146,6 +157,7 @@ async def get_children(
 
 async def get_all_nodes_map(
     tx: Tx,
+    session_id: str = "",
 ) -> dict[NodeId, NodeType]:
     """Fetch all nodes from the graph, keyed by NodeId.
 
@@ -154,7 +166,13 @@ async def get_all_nodes_map(
     """
     nodes: dict[NodeId, NodeType] = {}
     for label in NodeLabel:
-        result = await tx.run(f"MATCH (n:{label.value}) RETURN n")
+        if session_id:
+            result = await tx.run(
+                f"MATCH (n:{label.value}) WHERE n.session_id = $sid RETURN n",
+                sid=session_id,
+            )
+        else:
+            result = await tx.run(f"MATCH (n:{label.value}) RETURN n")
         async for record in result:
             node = record_to_node(dict(record["n"]), label)
             nodes[node.id] = node
@@ -163,6 +181,7 @@ async def get_all_nodes_map(
 
 async def get_adjacency_map(
     tx: Tx,
+    session_id: str = "",
 ) -> dict[NodeId, tuple[NodeId, ...]]:
     """Build adjacency list for PPR expansion.
 
@@ -171,14 +190,25 @@ async def get_adjacency_map(
     types. Self-loops and SIMILAR_TO excluded (SIMILAR_TO handled separately
     via NLI-weighted transition kernels in ``expand``).
     """
-    result = await tx.run(
-        "MATCH (a:Node)-[r]->(b:Node) RETURN a.id AS src, b.id AS tgt, type(r) AS rtype"
-    )
+    if session_id:
+        result = await tx.run(
+            "MATCH (a:Node)-[r]->(b:Node)"
+            " WHERE a.session_id = $sid AND ($sid = '' OR b.session_id = $sid)"
+            " RETURN a.id AS src, b.id AS tgt, type(r) AS rtype",
+            sid=session_id,
+        )
+    else:
+        result = await tx.run(
+            "MATCH (a:Node)-[r]->(b:Node) RETURN a.id AS src, b.id AS tgt, type(r) AS rtype"
+        )
+    _KNOWN_RTYPES = frozenset(et.value for et in EdgeType)
     adj: dict[NodeId, list[NodeId]] = {}
     async for record in result:
         src = NodeId(str(record["src"]))
         tgt = NodeId(str(record["tgt"]))
         rtype = str(record["rtype"])
+        if rtype not in _KNOWN_RTYPES:
+            continue
         if rtype == EdgeType.SIMILAR_TO.value or src == tgt:
             continue
         adj.setdefault(src, []).append(tgt)
@@ -187,23 +217,42 @@ async def get_adjacency_map(
     return {k: tuple(v) for k, v in adj.items()}
 
 
-async def get_all_edges(tx: Tx) -> tuple[Edge, ...]:
+async def get_all_edges(tx: Tx, session_id: str = "") -> tuple[Edge, ...]:
     """Fetch all edges in a single Cypher query.
 
     Returns typed Edge objects with EdgeProps.
     """
-    result = await tx.run(
-        "MATCH (a:Node)-[r]->(b:Node) "
-        "RETURN a.id AS src, b.id AS tgt, type(r) AS etype, properties(r) AS props"
-    )
+    if session_id:
+        result = await tx.run(
+            "MATCH (a:Node)-[r]->(b:Node)"
+            " WHERE a.session_id = $sid AND ($sid = '' OR b.session_id = $sid)"
+            " RETURN a.id AS src, b.id AS tgt, type(r) AS etype, properties(r) AS props",
+            sid=session_id,
+        )
+    else:
+        result = await tx.run(
+            "MATCH (a:Node)-[r]->(b:Node) "
+            "RETURN a.id AS src, b.id AS tgt, type(r) AS etype, properties(r) AS props"
+        )
     edges: list[Edge] = []
     async for record in result:
+        raw_etype = str(record["etype"])
+        try:
+            etype = EdgeType(raw_etype)
+        except ValueError:
+            log.warning(
+                "EDGE_UNKNOWN_TYPE: skipping %s→%s type=%r",
+                record["src"],
+                record["tgt"],
+                raw_etype,
+            )
+            continue
         raw_props = cast("dict[str, object]", record["props"]) if record["props"] else {}
         edges.append(
             Edge(
                 src=NodeId(str(record["src"])),
                 tgt=NodeId(str(record["tgt"])),
-                etype=EdgeType(str(record["etype"])),
+                etype=etype,
                 props=EdgeProps(
                     similarity=_float_prop(raw_props, "similarity"),
                     support=_float_prop(raw_props, "support"),
@@ -220,11 +269,20 @@ async def get_all_edges(tx: Tx) -> tuple[Edge, ...]:
 def _float_prop(props: dict[str, object], key: str) -> float:
     """Extract a [0,1] float from Neo4j relationship properties, clamped.
 
-    Non-finite values (NaN, ±Inf) collapse to 0.0 to prevent
-    downstream NaN propagation through PPR transition weights.
+    Handles native numerics and string-encoded floats (e.g. values
+    round-tripped through JSON export). Non-finite values (NaN, ±Inf)
+    collapse to 0.0 to prevent downstream NaN propagation.
     """
     val = props.get(key, 0.0)
-    f = float(val) if isinstance(val, (int, float)) else 0.0
+    if isinstance(val, (int, float)):
+        f = float(val)
+    elif isinstance(val, str):
+        try:
+            f = float(val)
+        except ValueError:
+            return 0.0
+    else:
+        return 0.0
     if not math.isfinite(f):
         return 0.0
     return max(0.0, min(1.0, f))
@@ -233,11 +291,11 @@ def _float_prop(props: dict[str, object], key: str) -> float:
 def extract_evidence_data(
     all_nodes: dict[NodeId, NodeType],
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Extract evidence embeddings and strengths. Returns (embs [N×D], strengths [N]).
+    """Extract evidence embeddings and strengths for active, embedded evidence.
 
-    Guards against mixed embedding dimensions (model change, partial
-    failure rows) — mismatched dims are skipped with a warning instead
-    of crashing np.stack.
+    Returns (embs [N×D], strengths [N]) where N is the count of active
+    evidence with valid embeddings of uniform dimension — not total
+    evidence. Dimension-mismatched nodes are skipped with a warning.
     """
     embs: list[np.ndarray] = []
     strengths: list[float] = []
@@ -320,9 +378,9 @@ def task_depth_weights(
 ) -> dict[NodeId, float]:
     """Compute continuous depth weight for each task via BFS from root.
 
-    Returns 1/(1+depth) for each task — tasks closer to root get
-    higher weight (more downstream dependents, structurally critical).
-    Pure graph algebra: no boolean flags, no magic constants.
+    Traverses SUBTASK_OF and DEPENDS_ON edges (both treated as tree
+    edges for depth computation). Returns 1/(1+depth) for each task —
+    tasks closer to root get higher weight. Pure graph algebra.
     """
     children_of: dict[NodeId, list[NodeId]] = {}
     for edge in edges:
