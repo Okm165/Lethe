@@ -23,14 +23,15 @@ import numpy as np
 from lethe.compose.assembly import assemble_answer
 from lethe.din.schema import SCHEMA_JSON
 from lethe.drivers import CoalescingEmbedClient
-from lethe.drivers.browser import BrowserClient
+from lethe.drivers.browser import BrowserPool
 from lethe.drivers.stt import STTClient
 from lethe.embed.client import HttpEmbedClient
 from lethe.embed.signals import INITIAL_SIGNALS, IterationSignals
 from lethe.embed.static_ops import cosine_similarity
-from lethe.graph.indexes import sync_similar_edges
+from lethe.graph.evidence_ingest import NORM_LOWER_BOUND, NORM_UPPER_BOUND
 from lethe.graph.queries import get_all_edges, get_all_nodes_map
 from lethe.graph.schema import (
+    NLI_CONFIDENCE_FLOOR,
     TERMINAL_STATUSES,
     EdgeType,
     EvidenceNode,
@@ -43,21 +44,52 @@ from lethe.graph.schema import (
     new_node_id,
 )
 from lethe.graph.store import GraphStore, ImmutableNodeError, NodeNotFoundError
-from lethe.llm.client import HttpLLMClient, LLMResponseError
+from lethe.llm.client import HttpLLMClient
 from lethe.llm.embed_text import reformulate_goal
 from lethe.loop.budget_mgr import BudgetManager, SignalFreshness, TerminationReason
-from lethe.loop.iterate import SessionDeps, iterate
+from lethe.loop.iterate import NliCache, SessionDeps, iterate
 from lethe.search import BoundedCrawlProvider, ResearchEngine, SearXNGProvider
 from lethe.tools.executor import IdempotencyStore
 
 if TYPE_CHECKING:
-    from lethe.config.config import Config, Neo4jConfig, NliConfig
+    from lethe.config.config import Config, Neo4jConfig
     from lethe.embed.client import EmbedClient
     from lethe.llm.client import LLMClient
 
 log = logging.getLogger(__name__)
 
 _HEALTH_PROBE_TIMEOUT: Final = 5.0
+
+_DEAD_TASK_WARN_THRESHOLD: Final[int] = 4
+"""Log a warning after this many unproductive selections (before circuit break)."""
+
+_BOOTSTRAP_CROSS_SIM_FLOOR: Final[float] = 0.3
+"""Minimum doc/query embedding cross-similarity for a valid bootstrap."""
+
+_EVIDENCE_STALL_MIN_ITERS: Final[int] = 3
+"""Minimum completed iterations before logging evidence stall warning."""
+
+_NLI_ZERO_CONF_WARN_RATIO: Final[float] = 0.8
+"""Warn when this fraction of SIMILAR_TO edges have zero NLI confidence."""
+
+_NLI_CACHE_CAP: Final[int] = 200_000
+"""Maximum NLI cache entries between iterations. FIFO eviction of oldest
+entries when exceeded. Prevents unbounded memory growth in long sessions
+while preserving recent classifications for cache deduplication."""
+
+_DEAD_TASK_THRESHOLD: Final[int] = 8
+"""Auto-fail a task after this many unproductive selections.
+
+Safety valve preventing infinite stall on ill-defined or dependency-blocked
+tasks. The task's effective selection weight already decays via 1/sqrt(1+n)
+in _rank_tasks; this is the hard floor for cases where decay alone
+isn't sufficient (e.g. the task is the only candidate left)."""
+
+_PHASE_WINDDOWN_PRESSURE: Final[float] = 0.6
+"""Budget pressure above which the session is labeled "winding-down"."""
+
+_PHASE_CONVERGING_LEVEL: Final[float] = 0.45
+"""Convergence level above which the session is labeled "converging"."""
 
 
 class _Neo4jFactory(Protocol):
@@ -75,7 +107,7 @@ _NEO4J_DRIVER: Final = "driver"
 evaluating the method's ``**config: Unknown`` kwargs signature."""
 
 
-def _connect_neo4j(cfg: Neo4jConfig) -> neo4j.AsyncDriver:
+def connect_neo4j(cfg: Neo4jConfig) -> neo4j.AsyncDriver:
     """Connect to Neo4j with config credentials."""
     raw = getattr(neo4j.AsyncGraphDatabase, _NEO4J_DRIVER)
     factory: _Neo4jFactory = cast("_Neo4jFactory", raw)
@@ -108,79 +140,90 @@ async def _probe_health(base_url: str) -> bool:
     return False
 
 
-async def _finalize_graph(
+async def _finalize_tasks_only(
     store: GraphStore,
     embedder: EmbedClient,
-    *,
-    similar_threshold: float,
-    nli_config: NliConfig,
+    session_id: str = "",
 ) -> None:
-    """Mark non-terminal tasks DONE, fill missing embeddings, sync SIMILAR_TO.
+    """Mark non-terminal tasks DONE and fill missing embeddings.
 
-    No mechanical composition — ``assemble_answer`` handles user-facing
-    output via DFS peaks + MMR ordering. This only cleans up graph state.
+    Lightweight finalization that runs in the session's finally block.
+    Skips ``sync_similar_edges`` because that is O(n²) for similarity +
+    O(50K) for NLI enrichment — 600s+ at scale. The next session's
+    ``prepare_similar_sync`` handles edge sync incrementally.
     """
     async with store.transaction() as tx:
-        all_nodes = await get_all_nodes_map(tx)
+        all_nodes = await get_all_nodes_map(tx, session_id=session_id)
 
     pending = [
         t
         for t in all_nodes.values()
         if isinstance(t, TaskNode) and t.status not in TERMINAL_STATUSES
     ]
-    if pending:
+    if not pending:
+        return
 
-        async def _embed_result(task: TaskNode) -> np.ndarray | None:
-            if task.has_result_embedding:
-                return None
-            summary = task.result_summary or task.description
+    async def _embed_result(task: TaskNode) -> np.ndarray | None:
+        if task.has_result_embedding:
+            return None
+        summary = task.result_summary or task.description
+        try:
+            return await embedder.embed_doc(summary)
+        except (OSError, httpx.HTTPError, ValueError) as exc:
+            log.warning(
+                "FINALIZE_EMBED_FAIL: task=%s err=%s(%s)",
+                task.short_id,
+                type(exc).__name__,
+                str(exc)[:150],
+            )
+            return None
+
+    embs = await asyncio.gather(*[_embed_result(t) for t in pending])
+
+    finalized = 0
+    async with store.transaction() as tx:
+        for task, result_emb in zip(pending, embs, strict=True):
+            patch = TaskPatch(
+                status=TaskStatus.DONE,
+                result_embedding=result_emb,
+            )
             try:
-                return await embedder.embed_doc(summary)
-            except (OSError, httpx.HTTPError, ValueError) as exc:
+                await store.update_node(tx, task.id, patch)
+                finalized += 1
+            except (ImmutableNodeError, NodeNotFoundError) as exc:
                 log.warning(
-                    "FINALIZE_EMBED_FAIL: task=%s err=%s(%s)",
+                    "FINALIZE_SKIP: task=%s(%s) err=%s(%s)",
                     task.short_id,
+                    task.status.value,
                     type(exc).__name__,
                     str(exc)[:150],
                 )
-                return task.embedding if task.has_embedding else None
-
-        embs = await asyncio.gather(*[_embed_result(t) for t in pending])
-
-        finalized = 0
-        async with store.transaction() as tx:
-            for task, result_emb in zip(pending, embs, strict=True):
-                patch = TaskPatch(
-                    status=TaskStatus.DONE,
-                    result_embedding=result_emb,
-                )
-                try:
-                    await store.update_node(tx, task.id, patch)
-                    finalized += 1
-                except (ImmutableNodeError, NodeNotFoundError) as exc:
-                    log.warning(
-                        "FINALIZE_SKIP: task=%s(%s) err=%s(%s)",
-                        task.short_id,
-                        task.status.value,
-                        type(exc).__name__,
-                        str(exc)[:150],
-                    )
-        log.info("FINALIZE_GRAPH: %d/%d tasks marked DONE", finalized, len(pending))
-
-    async with store.transaction() as tx:
-        final_nodes = await get_all_nodes_map(tx)
-        final_edges = await get_all_edges(tx)
-    await sync_similar_edges(store, final_nodes, similar_threshold, nli_config, final_edges)
+    log.info("FINALIZE_TASKS: %d/%d tasks marked DONE", finalized, len(pending))
 
 
-async def run(goal: str, config: Config, *, system_instructions: str = "") -> str:
+async def run(
+    goal: str,
+    config: Config,
+    *,
+    system_instructions: str = "",
+    session_id: str = "",
+    progress_queue: asyncio.Queue[str] | None = None,
+) -> str:
     """Run a complete Lethe session from goal to final answer.
 
     The algebra world (embeddings, SVD, convergence) operates on `goal` only —
     the substantive user intent. `system_instructions` (format/schema directives)
     are stored separately and injected at the final LLM composition stage where
     format compliance matters. No serializing/deserializing.
+
+    If ``progress_queue`` is provided, genuine atomic status updates are pushed
+    during research. Consumers drain the queue to get real-time visibility.
     """
+    from lethe.progress import emit as _emit
+    from lethe.progress import set_queue as _set_queue
+
+    _set_queue(progress_queue)
+
     config.validate()
     session_t0 = time.perf_counter()
     log.info(
@@ -192,10 +235,11 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
         config.llm_server.n_ctx,
     )
 
-    driver = _connect_neo4j(config.neo4j)
-    store = GraphStore(driver)
+    _emit("Preparing workspace")
+    driver = connect_neo4j(config.neo4j)
+    store = GraphStore(driver, session_id=session_id)
     llm: LLMClient | None = None
-    browser: BrowserClient | None = None
+    browser: BrowserPool | None = None
     stt: STTClient | None = None
     crawler: BoundedCrawlProvider | None = None
     research_engine: ResearchEngine | None = None
@@ -230,7 +274,9 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
                 config.searxng.base_url,
             )
 
-        await store.clear_session()
+        n_deleted = await store.reset_tasks()
+        if n_deleted:
+            log.info("SESSION_RESET: %d prior tasks cleared, evidence preserved", n_deleted)
 
         root_task_id = new_node_id()
         root_sid = store.next_short_id(ShortIdPrefix.TASK)
@@ -254,13 +300,13 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
             len(goal_text),
             goal_doc_emb.shape[0],
         )
-        if doc_norm < 0.9 or doc_norm > 1.1:
+        if doc_norm < NORM_LOWER_BOUND or doc_norm > NORM_UPPER_BOUND:
             log.warning(
                 "BOOTSTRAP_ANOMALY: doc_emb_norm=%.4f (expected ~1.0) — "
                 "embedding model may be misconfigured",
                 doc_norm,
             )
-        if cross_sim < 0.3:
+        if cross_sim < _BOOTSTRAP_CROSS_SIM_FLOOR:
             log.warning(
                 "BOOTSTRAP_ANOMALY: doc/query cross-prefix sim=%.4f (very low) — "
                 "goal reformulation may have diverged from original intent",
@@ -289,10 +335,11 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
 
         raw_provider = SearXNGProvider(config.searxng)
         await raw_provider.wait_ready()
-        browser = BrowserClient(
-            config.media.cdp_endpoint,
-            max_pages=config.media.max_concurrent,
-            proxy_url=config.media.proxy_url,
+        proxy_urls = config.media.proxy_urls
+        browser = BrowserPool(
+            config.media.cdp_endpoints,
+            max_pages_per_instance=config.media.max_concurrent,
+            proxy_urls=proxy_urls or None,
         )
         stt = STTClient(
             config.media.stt_url,
@@ -304,7 +351,8 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
             stt,
             page_timeout_ms=config.media.page_timeout_ms,
             stt_max_duration_s=config.media.stt_max_duration_s,
-            proxy_url=config.media.proxy_url,
+            fallback_concurrency=config.media.fallback_concurrency,
+            proxy_urls=proxy_urls or None,
         )
         research_engine = ResearchEngine(
             provider=raw_provider,
@@ -326,6 +374,7 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
                 query_dedup_threshold=config.embed.query_dedup_threshold,
             ),
             research_engine=research_engine,
+            session_id=session_id,
         )
 
         prev_signals: IterationSignals = INITIAL_SIGNALS
@@ -339,6 +388,29 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
         term_reason = "unknown"
         root_status = TaskStatus.PENDING
 
+        prev_evidence_ids: frozenset[str] | None = None
+        async with store.transaction() as tx:
+            if session_id:
+                result = await tx.run(
+                    "MATCH (e:Evidence {session_id: $sid}) RETURN e.id AS id",
+                    sid=session_id,
+                )
+            else:
+                result = await tx.run("MATCH (e:Evidence) RETURN e.id AS id")
+            _preserved: set[str] = set()
+            async for record in result:
+                _preserved.add(record["id"])
+            if _preserved:
+                prev_evidence_ids = frozenset(_preserved)
+                log.info(
+                    "SESSION_EVIDENCE_CARRY: %d evidence nodes from prior session "
+                    "→ incremental similarity on first iteration",
+                    len(_preserved),
+                )
+
+        prev_nli_cache: NliCache = {}
+        pending_nli: asyncio.Task[NliCache] | None = None
+
         while True:
             elapsed = time.time() - start_time
             term = budget.should_terminate(
@@ -348,6 +420,8 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
                 freshness=freshness,
             )
             if term:
+                if pending_nli is not None and not pending_nli.done():
+                    pending_nli.cancel()
                 log.info(
                     "SESSION_TERMINATE: reason=%s after iter=%d elapsed=%.0fs — %s",
                     term.reason.value,
@@ -356,9 +430,30 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
                     term.details,
                 )
                 term_reason = term.reason.value
+                _emit("Research concluded")
                 break
 
+            if pending_nli is not None:
+                try:
+                    nli_result = await pending_nli
+                    if nli_result:
+                        prev_nli_cache.update(nli_result)
+                        if len(prev_nli_cache) > _NLI_CACHE_CAP:
+                            excess = len(prev_nli_cache) - _NLI_CACHE_CAP
+                            for k in list(prev_nli_cache)[:excess]:
+                                del prev_nli_cache[k]
+                        log.debug(
+                            "NLI_DRAIN: merged %d pairs from previous iteration background task",
+                            len(nli_result),
+                        )
+                except asyncio.CancelledError:
+                    pass
+                except Exception:
+                    log.warning("NLI_DRAIN_FAIL: background NLI task failed", exc_info=True)
+                pending_nli = None
+
             remaining_s = max(0.0, config.termination.wall_clock_timeout_s - elapsed)
+            _emit(f"Investigation round {budget.iterations_completed + 1}")
             result = await iterate(
                 ctx=session_deps,
                 budget=budget,
@@ -368,6 +463,8 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
                 prev_zero_yield=prev_zero_yield,
                 session_pressure=budget.pressure,
                 time_budget_s=remaining_s,
+                prev_evidence_ids=prev_evidence_ids,
+                prev_nli_cache=prev_nli_cache,
             )
             if result is None:
                 log.info(
@@ -376,6 +473,7 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
                     budget.iterations_completed,
                 )
                 term_reason = TerminationReason.NO_READY_TASKS.value
+                _emit("All questions answered")
                 break
 
             if result.ops_applied > 0:
@@ -383,14 +481,13 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
             total_selections[result.task_id] = total_selections.get(result.task_id, 0) + 1
             n_sel = total_selections[result.task_id]
             n_productive = selection_counts.get(result.task_id, 0)
-            _DEAD_TASK_THRESHOLD = 8
-            if n_sel >= 4 and n_productive == 0:
+            if n_sel >= _DEAD_TASK_WARN_THRESHOLD and n_productive == 0:
                 log.warning(
-                    "DEAD_TASK: task=%s selected %d/%d times but 0 productive — "
+                    "DEAD_TASK: task=%s selected %d times, %d productive — "
                     "task may be ill-defined or dependencies unsatisfied",
                     result.task_id,
                     n_sel,
-                    _DEAD_TASK_THRESHOLD,
+                    n_productive,
                 )
                 if n_sel >= _DEAD_TASK_THRESHOLD:
                     log.warning(
@@ -415,9 +512,9 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
 
             phase = (
                 "winding-down"
-                if budget.pressure > 0.6
+                if budget.pressure > _PHASE_WINDDOWN_PRESSURE
                 else "converging"
-                if budget.convergence > 0.45
+                if budget.convergence > _PHASE_CONVERGING_LEVEL
                 else "exploring"
             )
 
@@ -431,7 +528,7 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
             if (
                 result.evidence_delta == 0
                 and result.ops_applied > 0
-                and budget.iterations_completed >= 3
+                and budget.iterations_completed >= _EVIDENCE_STALL_MIN_ITERS
             ):
                 log.warning(
                     "EVIDENCE_STALL: iter=%d applied %d ops but Δevidence=0 — "
@@ -440,10 +537,9 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
                     result.ops_applied,
                 )
 
-            substantive = result.evidence_delta > 0 or result.ops_applied > 0
             freshness = (
                 SignalFreshness.FRESH
-                if substantive and result.errors == 0
+                if result.evidence_delta > 0 or result.ops_applied > 0
                 else SignalFreshness.STALE
             )
             if freshness is SignalFreshness.STALE:
@@ -456,6 +552,21 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
                     result.errors,
                 )
             prev_signals = result.signals
+            prev_evidence_ids = result.evidence_ids
+            if result.nli_cache:
+                prev_nli_cache.update(result.nli_cache)
+                if len(prev_nli_cache) > _NLI_CACHE_CAP:
+                    excess = len(prev_nli_cache) - _NLI_CACHE_CAP
+                    for k in list(prev_nli_cache)[:excess]:
+                        del prev_nli_cache[k]
+            pending_nli = result.pending_nli_task
+
+            _emit(
+                f"Round {budget.iterations_completed} complete -- "
+                f"{result.n_evidence} findings, "
+                f"{budget.convergence * 100:.0f}% confident"
+            )
+
             log.info(
                 "PROGRESS: iter=%d/%d [%s] | convergence=%.0f%% pressure=%.0f%% "
                 "budget=%.0f%% spent | ga=%.3f nov=%.3f stab=%.3f | "
@@ -490,8 +601,8 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
                 root_status = root_node.status
 
         async with store.transaction() as tx_stats:
-            pre_assembly_nodes = await get_all_nodes_map(tx_stats)
-            pre_assembly_edges = await get_all_edges(tx_stats)
+            pre_assembly_nodes = await get_all_nodes_map(tx_stats, session_id=session_id)
+            pre_assembly_edges = await get_all_edges(tx_stats, session_id=session_id)
 
         edge_type_counts: dict[str, int] = {}
         for e in pre_assembly_edges:
@@ -508,7 +619,7 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
         n_nli_enriched = sum(
             1
             for e in pre_assembly_edges
-            if e.etype == EdgeType.SIMILAR_TO and e.props.confidence > 0.01
+            if e.etype == EdgeType.SIMILAR_TO and e.props.confidence > NLI_CONFIDENCE_FLOOR
         )
         n_nli_zero = n_similar - n_nli_enriched
         log.info(
@@ -525,13 +636,15 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
             len(pre_assembly_edges),
             term_reason,
         )
-        if n_similar > 0 and n_nli_zero > n_similar * 0.8:
+        if n_similar > 0 and n_nli_zero > n_similar * _NLI_ZERO_CONF_WARN_RATIO:
             log.warning(
                 "NLI_HEALTH_FINAL: %d/%d SIMILAR_TO edges have zero NLI confidence — "
                 "NLI server may have been unreachable or circuit-broken during session",
                 n_nli_zero,
                 n_similar,
             )
+
+        _emit(f"Assembling final answer from {n_ev_final} findings")
 
         try:
             final = await assemble_answer(
@@ -541,8 +654,9 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
                 root_task_id,
                 goal_doc_emb,
                 system_instructions=system_instructions,
+                session_id=session_id,
             )
-        except (OSError, httpx.HTTPError, ValueError, LLMResponseError) as exc:
+        except Exception as exc:
             log.warning(
                 "ASSEMBLE_FAIL: falling back to root result err=%s(%s)",
                 type(exc).__name__,
@@ -552,14 +666,6 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
                 root_node = await store.get_node(tx, root_task_id, NodeLabel.TASK)
                 assert isinstance(root_node, TaskNode)
             final = root_node.display_result
-
-        await _finalize_graph(
-            store,
-            embedder,
-            similar_threshold=config.embed.similar_to_creation_threshold,
-            nli_config=config.nli,
-        )
-
         session_dt = time.perf_counter() - session_t0
         log.info(
             "SESSION_DONE: %.1fs iters=%d ops=%d errors=%d tokens=%d answer_len=%d reason=%s",
@@ -574,14 +680,22 @@ async def run(goal: str, config: Config, *, system_instructions: str = "") -> st
         return final
 
     finally:
-        if research_engine is not None:
-            await research_engine.close()
-        if stt is not None:
-            await stt.close()
-        if browser is not None:
-            await browser.close()
-        if llm is not None:
-            await llm.close()
         if embedder is not None:
-            await embedder.close()
-        await driver.close()
+            try:
+                await _finalize_tasks_only(store, embedder, session_id=session_id)
+            except Exception:
+                log.warning("FINALIZE_TASKS_FAIL: raised on session exit", exc_info=True)
+        for name, resource in [
+            ("research_engine", research_engine),
+            ("stt", stt),
+            ("browser", browser),
+            ("llm", llm),
+            ("embedder", embedder),
+            ("driver", driver),
+        ]:
+            if resource is None:
+                continue
+            try:
+                await resource.close()
+            except Exception:
+                log.warning("CLEANUP_FAIL: %s.close() raised", name, exc_info=True)
