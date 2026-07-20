@@ -1,7 +1,7 @@
 """Tool dispatch, idempotency, and registry.
 
 Definitions and execution colocated — single module for tool operations.
-Only web_search currently supported via ResearchEngine.
+Tools: web_search (SearXNG metasearch), fetch_url (direct URL access).
 """
 
 from __future__ import annotations
@@ -21,9 +21,19 @@ if TYPE_CHECKING:
     from lethe.search import ResearchEngine
 
 from lethe.embed.static_ops import cosine_similarity as _cos_sim
+from lethe.embed.static_ops import unit_vector
 from lethe.graph.schema import EMPTY_EMBEDDING
 
 _WEB_SEARCH: Final = "web_search"
+_FETCH_URL: Final = "fetch_url"
+_FETCH_URL_CONCURRENCY: Final[int] = 8
+"""Max parallel URL fetches per fetch_url invocation."""
+
+_MAX_QUERIES: Final[int] = 20
+"""Max queries per web_search call — prevents LLM from flooding research."""
+
+_MAX_URLS: Final[int] = 20
+"""Max URLs per fetch_url call — prevents unbounded browser spawns."""
 
 log = logging.getLogger(__name__)
 
@@ -84,8 +94,10 @@ class IdempotencyStore:
                 return None
             for emb, result_key in prior:
                 if _cos_sim(query_emb, emb) >= self._query_dedup_threshold:
-                    log.debug("QUERY_DEDUP: reusing prior result for task=%s", task_key[:8])
-                    return self._store.get(result_key)
+                    cached = self._store.get(result_key)
+                    if cached is not None and cached.outcome is ToolOutcome.SUCCESS:
+                        log.debug("QUERY_DEDUP: reusing prior result for task=%s", task_key[:8])
+                        return cached
         return None
 
     async def record_query_emb(self, task_id: NodeId, query_emb: np.ndarray, key: str) -> None:
@@ -114,7 +126,8 @@ async def execute_tool(
     """Execute a tool with idempotency check.
 
     Returns cached result for repeat (task_id, tool_name, params) calls.
-    Only web_search is currently supported; unknown tools return failure.
+    Supported: web_search (metasearch), fetch_url (direct URL access).
+    Unknown tools return failure.
     """
     key = IdempotencyStore.make_key(task_id, tool_name, params_json)
     cached = await idempotency.get(key)
@@ -125,13 +138,6 @@ async def execute_tool(
         "TOOL_EXEC: tool=%s task=%s params=%s", tool_name, str(task_id)[:8], params_json[:200]
     )
 
-    if tool_name != _WEB_SEARCH:
-        valid = ", ".join(name for name, _, _ in TOOL_HINTS)
-        return ToolResult(
-            outcome=ToolOutcome.FAILURE,
-            content=f"Unknown tool '{tool_name}' — available: [{valid}]",
-        )
-
     try:
         params_dict: dict[str, str | int | float | bool | list[str] | None] = (
             json.loads(params_json) if params_json else {}
@@ -141,6 +147,20 @@ async def execute_tool(
             outcome=ToolOutcome.FAILURE,
             content=f"Invalid JSON in params: {params_json[:80]}",
         )
+
+    if tool_name == _FETCH_URL:
+        result = await _run_url_fetch(research_engine, params_dict)
+        if result.outcome is ToolOutcome.SUCCESS:
+            await idempotency.put(key, result)
+        return result
+
+    if tool_name != _WEB_SEARCH:
+        valid = ", ".join(name for name, _, _ in TOOL_HINTS)
+        return ToolResult(
+            outcome=ToolOutcome.FAILURE,
+            content=f"Unknown tool '{tool_name}' — available: [{valid}]",
+        )
+
     raw_queries = params_dict.get("queries") or params_dict.get("query")
     if isinstance(raw_queries, list) and raw_queries:
         queries: list[str] = [str(q) for q in raw_queries if q]
@@ -151,7 +171,12 @@ async def execute_tool(
             outcome=ToolOutcome.FAILURE,
             content="Missing 'query' or 'queries' parameter",
         )
+    if len(queries) > _MAX_QUERIES:
+        log.warning("QUERY_CAP: %d queries truncated to %d", len(queries), _MAX_QUERIES)
+        queries = queries[:_MAX_QUERIES]
     query_embs = await asyncio.gather(*(research_engine.embed_query(q) for q in queries))
+
+    from lethe.progress import emit as _emit
 
     non_cached: list[tuple[str, np.ndarray]] = []
     cached_results: list[ToolResult] = []
@@ -161,6 +186,10 @@ async def execute_tool(
             cached_results.append(sem_cached)
         else:
             non_cached.append((q, q_emb))
+
+    if non_cached:
+        topics = [q[:60] for q, _ in non_cached[:3]]
+        _emit(f"Searching: {'; '.join(topics)}")
 
     fresh_results = await asyncio.gather(
         *(
@@ -193,13 +222,14 @@ async def execute_tool(
             log.warning("MULTI_QUERY_FAIL: query='%s' err=%s", q[:60], raw)
             failed_queries.append(q)
             continue
-        q_key = IdempotencyStore.make_key(task_id, tool_name, json.dumps({"query": q}))
-        await idempotency.put(q_key, raw)
-        await idempotency.record_query_emb(task_id, q_emb, q_key)
         if raw.outcome is ToolOutcome.SUCCESS:
+            q_key = IdempotencyStore.make_key(task_id, tool_name, json.dumps({"query": q}))
+            await idempotency.put(q_key, raw)
+            await idempotency.record_query_emb(task_id, q_emb, q_key)
             any_success = True
             all_evidence.extend(raw.evidence_items)
-            all_summaries.append(raw.content)
+            if raw.content:
+                all_summaries.append(raw.content)
 
     if not any_success:
         return ToolResult(
@@ -217,10 +247,7 @@ async def execute_tool(
             success_embs.append(q_emb)
     blended_emb = EMPTY_EMBEDDING
     if success_embs:
-        stacked = np.stack(success_embs)
-        mean = stacked.mean(axis=0)
-        norm = float(np.linalg.norm(mean))
-        blended_emb = mean / norm if norm > 1e-8 else mean
+        blended_emb = unit_vector(np.stack(success_embs).mean(axis=0))
 
     content_parts = all_summaries
     if failed_queries:
@@ -232,6 +259,7 @@ async def execute_tool(
         query_emb=blended_emb,
     )
     await idempotency.put(key, result)
+    _emit(f"Found {len(all_evidence)} results from {len(queries)} searches")
     log.info(
         "TOOL_RESULT: tool=%s queries=%d fresh=%d cached=%d evidence=%d",
         tool_name,
@@ -285,10 +313,21 @@ async def _run_web_research(
         )
 
     if not research_result.pages:
+        search_degraded = engine.is_search_degraded
         log.info(
-            "RESEARCH_EMPTY: query='%s' returned 0 pages",
+            "RESEARCH_EMPTY: query='%s' returned 0 pages search_degraded=%s",
             query[:80],
+            search_degraded,
         )
+        if search_degraded:
+            return ToolResult(
+                outcome=ToolOutcome.FAILURE,
+                content=(
+                    f"Search for '{query}' returned no results — search engines are "
+                    "temporarily rate-limited. Avoid further web_search calls for now; "
+                    "work with existing evidence or create tasks for later research."
+                ),
+            )
         return ToolResult(
             outcome=ToolOutcome.FAILURE,
             content=f"Search for '{query}' found no relevant pages.",
@@ -324,6 +363,107 @@ async def _run_web_research(
     )
 
 
+async def _run_url_fetch(
+    engine: ResearchEngine,
+    params: dict[str, str | int | float | bool | list[str] | None],
+) -> ToolResult:
+    """Fetch specific URLs directly via the existing crawl pipeline.
+
+    Bypasses SearXNG — the agent supplies URLs it already knows about
+    (from search results, training data, or discovered citations).
+    Each URL is fetched through the same CloakBrowser/Tor pipeline
+    as web_search results. Chunks flow into the standard evidence
+    ingest pipeline downstream.
+    """
+    from lethe.search.adapters import is_fetchable_url
+
+    raw_urls = params.get("urls") or params.get("url")
+    if isinstance(raw_urls, str) and raw_urls:
+        urls: list[str] = [raw_urls]
+    elif isinstance(raw_urls, list) and raw_urls:
+        urls = [str(u) for u in raw_urls if u]
+    else:
+        return ToolResult(
+            outcome=ToolOutcome.FAILURE,
+            content="Missing 'url' or 'urls' parameter",
+        )
+
+    if len(urls) > _MAX_URLS:
+        log.warning("URL_CAP: %d URLs truncated to %d", len(urls), _MAX_URLS)
+        urls = urls[:_MAX_URLS]
+    fetchable = [u for u in urls if is_fetchable_url(u)]
+    n_blocked = len(urls) - len(fetchable)
+
+    from lethe.progress import emit as _emit_fetch
+
+    _emit_fetch(f"Reading {len(fetchable)} source{'s' if len(fetchable) != 1 else ''}")
+
+    if not fetchable:
+        return ToolResult(
+            outcome=ToolOutcome.FAILURE,
+            content=f"All {len(urls)} URLs are blocked or unfetchable",
+        )
+
+    sem = asyncio.Semaphore(_FETCH_URL_CONCURRENCY)
+
+    async def _fetch_single(url: str) -> tuple[str, tuple[str, ...], str]:
+        async with sem:
+            try:
+                result = await engine.crawler.fetch_one(url)
+                return (url, result.chunks, result.title)
+            except (OSError, httpx.HTTPError, TimeoutError, ValueError) as exc:
+                log.warning(
+                    "FETCH_URL_FAIL: url=%s %s(%s)",
+                    url[:80],
+                    type(exc).__name__,
+                    str(exc)[:120],
+                )
+                return (url, (), "")
+
+    results = await asyncio.gather(*(_fetch_single(u) for u in fetchable))
+
+    all_evidence: list[str] = []
+    summaries: list[str] = []
+    embed_texts: list[str] = []
+    for url, chunks, title in results:
+        display = title or url
+        for chunk in chunks:
+            all_evidence.append(f"[{display}]({url}): {chunk}")
+        if chunks:
+            summaries.append(f"- {display} ({len(chunks)} sections)")
+            embed_texts.append(title if title else url)
+
+    if not all_evidence:
+        parts = [f"Fetched {len(fetchable)} URLs but no extractable content was found"]
+        if n_blocked:
+            parts.append(f"({n_blocked} URLs were blocked)")
+        return ToolResult(
+            outcome=ToolOutcome.FAILURE,
+            content=". ".join(parts),
+        )
+
+    embs = await asyncio.gather(*(engine.embed_query(t) for t in embed_texts))
+    blended_emb = unit_vector(np.stack(embs).mean(axis=0))
+
+    content_parts = list(summaries)
+    if n_blocked:
+        content_parts.append(f"({n_blocked} URLs were blocked by host filter)")
+
+    log.info(
+        "FETCH_URL_RESULT: requested=%d fetchable=%d blocked=%d evidence=%d",
+        len(urls),
+        len(fetchable),
+        n_blocked,
+        len(all_evidence),
+    )
+    return ToolResult(
+        outcome=ToolOutcome.SUCCESS,
+        content="\n".join(content_parts),
+        evidence_items=tuple(all_evidence),
+        query_emb=blended_emb,
+    )
+
+
 # --- Tool Registry ---
 
 TOOL_HINTS: Final[tuple[tuple[str, str, str], ...]] = (
@@ -336,5 +476,15 @@ TOOL_HINTS: Final[tuple[tuple[str, str, str], ...]] = (
         'filetype:pdf, intitle:phrase, "exact match", -exclusion. '
         "Results appear as evidence on your next turn.",
         '{"queries": ["string", ...]}',
+    ),
+    (
+        _FETCH_URL,
+        "Fetch specific URLs directly and embed their content into the "
+        "knowledge graph. Use when you know the exact URL — documentation "
+        "pages, API endpoints, audit reports, governance proposals, GitHub "
+        "files, or any source you discovered during research. Each URL is "
+        "rendered and extracted through the same pipeline as search results. "
+        "Results appear as evidence on your next turn.",
+        '{"urls": ["string", ...]}',
     ),
 )
