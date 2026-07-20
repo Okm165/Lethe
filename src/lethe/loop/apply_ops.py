@@ -6,16 +6,12 @@ Phase 2+3 (``execute_calls_and_ingest``) runs tool I/O and evidence
 ingest in parallel outside the write lock.
 """
 
-# pyright: reportGeneralTypeIssues=false, reportUnusedImport=false, reportUnusedVariable=false, reportUnusedFunction=false
-# Reason: apply_graph_ops exceeds pyright's complexity ceiling, causing all
-# downstream symbol usage to be flagged as unreachable false positives.
-
 from __future__ import annotations
 
 import asyncio
 import logging
 import time
-from collections import Counter
+from collections import Counter, deque
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Final
 
@@ -37,6 +33,7 @@ from lethe.embed.smooth import soft_gate
 from lethe.embed.static_ops import cosine_similarity as _cos_sim
 from lethe.embed.static_ops import normalize_cosine
 from lethe.graph.evidence_ingest import (
+    GATE_REJECTION_THRESHOLD,
     EvidenceIndex,
     clean_for_embedding,
     content_fingerprint,
@@ -71,8 +68,11 @@ from lethe.search.adapters import normalize_url
 from lethe.tools.executor import IdempotencyStore, ToolOutcome, ToolResult, execute_tool
 
 if TYPE_CHECKING:
+    from collections.abc import Coroutine
+
+    from lethe.config.config import Config
     from lethe.embed.client import EmbedClient
-    from lethe.graph.store import Tx
+    from lethe.graph.store import GraphStore, Tx
     from lethe.llm.client import LLMClient
     from lethe.loop.iterate import SessionDeps
 
@@ -239,50 +239,58 @@ class PrecomputedEmb:
     resolved_text: str
 
 
+@dataclass(slots=True)
+class _OpCtx:
+    store: GraphStore
+    config: Config
+    embedder: EmbedClient
+    goal_query_emb: np.ndarray
+    llm: LLMClient
+    tx: Tx
+    task: TaskNode
+    live_map: dict[ShortId, NodeId]
+    seen_urls: dict[str, NodeId]
+    content_hashes: set[int]
+    all_nodes: dict[NodeId, NodeType]
+    ev_index: EvidenceIndex
+    pending_calls: list[PendingCall]
+    pre_embs: dict[int, PrecomputedEmb]
+    session_id: str = ""
+    ops_applied: int = 0
+    op_failures: int = 0
+
+
 async def precompute_embeddings(
     operations: tuple[DINOperation, ...],
     llm: LLMClient,
     embedder: EmbedClient,
 ) -> dict[int, PrecomputedEmb]:
-    """Resolve embed texts and batch-embed for Create/Update/DeadEnd/Compose/Evidence ops.
+    """Resolve embed texts and batch-embed for ops needing embeddings.
 
     Returns mapping from op index to pre-computed embedding + resolved text.
-    Call, Synthesize, Continue ops are skipped — they manage their own pipelines.
+    Call and Continue ops are skipped — they manage their own pipelines.
     """
     indices: list[int] = []
-    coros: list[asyncio.Task[str]] = []
+    coros: list[Coroutine[None, None, str]] = []
 
     for i, op in enumerate(operations):
         if isinstance(op, CreateOp):
-            coros.append(
-                asyncio.ensure_future(
-                    resolve_embed_text(op.description, llm, stored=op.embed_text)
-                )
-            )
+            coros.append(resolve_embed_text(op.description, llm, stored=op.embed_text))
             indices.append(i)
         elif isinstance(op, UpdateOp) and op.result_summary:
-            coros.append(
-                asyncio.ensure_future(
-                    resolve_embed_text(op.result_summary, llm, stored=op.embed_text)
-                )
-            )
+            coros.append(resolve_embed_text(op.result_summary, llm, stored=op.embed_text))
             indices.append(i)
         elif isinstance(op, DeadEndOp):
-            coros.append(
-                asyncio.ensure_future(
-                    resolve_embed_text(op.description, llm, stored=op.embed_text or "")
-                )
-            )
+            coros.append(resolve_embed_text(op.description, llm, stored=op.embed_text or ""))
             indices.append(i)
         elif isinstance(op, ComposeOp):
-            coros.append(
-                asyncio.ensure_future(resolve_embed_text(op.synthesis, llm, stored=op.embed_text))
-            )
+            coros.append(resolve_embed_text(op.synthesis, llm, stored=op.embed_text))
             indices.append(i)
         elif isinstance(op, EvidenceOp):
-            coros.append(
-                asyncio.ensure_future(resolve_embed_text(op.content, llm, stored=op.embed_text))
-            )
+            coros.append(resolve_embed_text(op.content, llm, stored=op.embed_text))
+            indices.append(i)
+        elif isinstance(op, SynthesizeOp):
+            coros.append(resolve_embed_text(op.summary, llm, stored=op.embed_text))
             indices.append(i)
 
     if not coros:
@@ -311,7 +319,18 @@ async def precompute_embeddings(
         for idx, vec in zip(valid_indices, vecs, strict=True):
             result[idx] = PrecomputedEmb(vec=vec, resolved_text=resolved_map[idx])
     except (OSError, httpx.HTTPError, ValueError) as exc:
-        log.warning("PREEMBED_BATCH_FAIL: n=%d err=%s(%s)", len(texts), type(exc).__name__, exc)
+        log.warning(
+            "PREEMBED_BATCH_FAIL: n=%d err=%s(%s) — falling back to singles",
+            len(texts),
+            type(exc).__name__,
+            exc,
+        )
+        for idx, text in zip(valid_indices, texts, strict=True):
+            try:
+                vec = await embedder.embed_doc(text)
+                result[idx] = PrecomputedEmb(vec=vec, resolved_text=resolved_map[idx])
+            except (OSError, httpx.HTTPError, ValueError):
+                log.debug("PREEMBED_SINGLE_FAIL: op[%d]", idx)
 
     return result
 
@@ -357,19 +376,429 @@ def _topo_sort_creates(
             if dep_pos is not None:
                 adj.setdefault(dep_pos, []).append(pos)
                 in_degree[pos] += 1
-    queue = [i for i, d in enumerate(in_degree) if d == 0]
+    queue = deque(i for i, d in enumerate(in_degree) if d == 0)
     result: list[tuple[int, DINOperation]] = []
     while queue:
-        n = queue.pop(0)
+        n = queue.popleft()
         result.append(items[n])
         for m in adj.get(n, []):
             in_degree[m] -= 1
             if in_degree[m] == 0:
                 queue.append(m)
     if len(result) < len(items):
-        remaining = [items[i] for i in range(len(items)) if items[i] not in result]
+        log.warning(
+            "TOPO_CYCLE: %d CreateOps in dependency cycle — appending in original order",
+            len(items) - len(result),
+        )
+        result_set = set(id(x) for x in result)
+        remaining = [items[i] for i in range(len(items)) if id(items[i]) not in result_set]
         result.extend(remaining)
     return result
+
+
+async def _apply_create(op: CreateOp, op_idx: int, c: _OpCtx) -> None:
+    child_id = new_node_id()
+    child_sid = (
+        op.short_id
+        if op.short_id and op.short_id not in c.live_map
+        else c.store.next_short_id(ShortIdPrefix.TASK)
+    )
+    pre = c.pre_embs.get(op_idx)
+    if pre is not None:
+        child_emb = pre.vec
+        child_et = pre.resolved_text or op.embed_text
+    else:
+        log.warning(
+            "EMBED_IN_TX: op[%d] missing precomputed embedding — "
+            "embedding inside transaction (increases deadlock risk)",
+            op_idx,
+        )
+        child_et = await resolve_embed_text(op.description, c.llm, stored=op.embed_text)
+        child_emb = await c.embedder.embed_doc(child_et)
+
+    for existing_task in iter_tasks(c.all_nodes):
+        if not existing_task.has_embedding:
+            continue
+        sim = _cos_sim(child_emb, existing_task.embedding)
+        if sim >= c.config.embed.semantic_dedup_threshold:
+            log.warning(
+                "CREATE_DEDUP: aliasing %s to existing '%s' (sim=%.3f)",
+                child_sid,
+                existing_task.description[:60],
+                sim,
+            )
+            c.live_map[child_sid] = existing_task.id
+            await c.store.create_edge(
+                c.tx,
+                Edge(
+                    src=existing_task.id,
+                    tgt=c.task.id,
+                    etype=EdgeType.SUBTASK_OF,
+                ),
+            )
+            for dep_sid in op.depends:
+                dep_nid = c.live_map.get(dep_sid)
+                if dep_nid and dep_nid != c.task.id:
+                    await c.store.create_edge(
+                        c.tx,
+                        Edge(
+                            src=existing_task.id,
+                            tgt=dep_nid,
+                            etype=EdgeType.DEPENDS_ON,
+                        ),
+                    )
+            c.ops_applied += 1
+            break
+    else:
+        child = TaskNode(
+            id=child_id,
+            short_id=child_sid,
+            description=op.description,
+            embed_text=child_et,
+            prepared_prompt=op.prompt,
+            antifocus=op.antifocus,
+            embedding=child_emb,
+            created_at=time.time(),
+        )
+        await c.store.create_node(c.tx, child)
+        edge_ok = await c.store.create_edge(
+            c.tx,
+            Edge(src=child_id, tgt=c.task.id, etype=EdgeType.SUBTASK_OF),
+        )
+        if not edge_ok:
+            log.warning(
+                "CREATE_ORPHAN_CLEANUP: %s edge to parent %s failed — "
+                "deleting orphaned node to prevent graph contamination",
+                child_sid,
+                c.task.short_id,
+            )
+            await c.tx.run(
+                "MATCH (n:Node {id: $id}) DETACH DELETE n",
+                id=str(child_id),
+            )
+            c.op_failures += 1
+            return
+        c.live_map[child_sid] = child_id
+        c.all_nodes[child_id] = child
+        for dep_sid in op.depends:
+            dep_nid = c.live_map.get(dep_sid)
+            if dep_nid and dep_nid != c.task.id:
+                await c.store.create_edge(
+                    c.tx,
+                    Edge(src=child_id, tgt=dep_nid, etype=EdgeType.DEPENDS_ON),
+                )
+            elif dep_nid == c.task.id:
+                log.debug(
+                    "SKIP_CIRCULAR_DEP: child=%s depends_on parent=%s",
+                    child_sid,
+                    c.task.short_id,
+                )
+            elif dep_nid is None:
+                log.warning(
+                    "DEP_REF_MISS: child=%s depends_on=%s not in live_map — "
+                    "ordering constraint lost",
+                    child_sid,
+                    dep_sid,
+                )
+        c.ops_applied += 1
+
+
+async def _apply_update(op: UpdateOp, op_idx: int, c: _OpCtx) -> None:
+    upd_nid = c.live_map.get(op.short_id)
+    if not upd_nid:
+        log.warning(
+            "OP_REF_MISS: UpdateOp short_id=%s not in live_map",
+            op.short_id,
+        )
+        c.op_failures += 1
+        return
+    existing = await c.store.get_node(c.tx, upd_nid, NodeLabel.TASK)
+    if isinstance(existing, TaskNode) and existing.is_terminal:
+        log.warning(
+            "OP_TERMINAL_SKIP: UpdateOp on %s ignored (status=%s)",
+            op.short_id,
+            existing.status.value,
+        )
+        c.op_failures += 1
+        return
+    pre_upd = c.pre_embs.get(op_idx)
+    rs_emb = pre_upd.vec if pre_upd is not None else EMPTY_EMBEDDING
+    summary = op.result_summary.strip() if op.result_summary else ""
+    if summary and is_empty_embedding(rs_emb):
+        result_et = await resolve_embed_text(summary, c.llm, stored=op.embed_text)
+        rs_emb = await c.embedder.embed_doc(result_et)
+    patch = TaskPatch(
+        status=TaskStatus.DONE if summary else None,
+        result_summary=summary or None,
+        result_embedding=rs_emb if not is_empty_embedding(rs_emb) else None,
+    )
+    if patch.status is None and patch.result_summary is None and patch.result_embedding is None:
+        c.op_failures += 1
+        log.debug("OP_EMPTY_PATCH: UpdateOp %s — nothing to apply", op.short_id)
+        return
+    await c.store.update_node(c.tx, upd_nid, patch)
+    refreshed = await c.store.get_node(c.tx, upd_nid, NodeLabel.TASK)
+    if refreshed is not None:
+        c.all_nodes[upd_nid] = refreshed
+    c.ops_applied += 1
+
+
+async def _apply_evidence(op: EvidenceOp, op_idx: int, c: _OpCtx) -> None:
+    task_nid = c.live_map.get(op.task_short_id)
+    if not task_nid:
+        log.warning(
+            "OP_REF_MISS: EvidenceOp task=%s — skipping",
+            op.task_short_id,
+        )
+        c.op_failures += 1
+        return
+    task_node = c.all_nodes.get(task_nid)
+    if isinstance(task_node, TaskNode) and task_node.is_terminal:
+        log.warning(
+            "EV_TERMINAL_SKIP: task=%s status=%s — evidence not attached "
+            "(LLM submitted evidence for a terminal task)",
+            op.task_short_id,
+            task_node.status.value,
+        )
+        c.op_failures += 1
+        return
+    pre_ev = c.pre_embs.get(op_idx)
+    if pre_ev is not None and not is_empty_embedding(pre_ev.vec):
+        dup_nid = c.ev_index.find_dup(pre_ev.vec, c.config.embed.semantic_dedup_threshold)
+        if dup_nid != EMPTY_NODE_ID:
+            log.debug(
+                "EV_OP_DEDUP: EvidenceOp content matched %s",
+                dup_nid,
+            )
+            await c.store.create_edge(
+                c.tx,
+                Edge(src=task_nid, tgt=dup_nid, etype=EdgeType.PRODUCED),
+            )
+            c.ops_applied += 1
+            return
+    ev_nodes = await ingest_evidence(
+        c.store,
+        c.tx,
+        op.content,
+        c.embedder,
+        c.goal_query_emb,
+        c.content_hashes,
+        embed_text=op.embed_text,
+        ga_floor=c.config.embed.evidence_ga_floor,
+        strength_floor=c.config.embed.strength_floor,
+        strength_ceil=c.config.embed.strength_ceil,
+        precomputed_emb=pre_ev.vec if pre_ev is not None else EMPTY_EMBEDDING,
+    )
+    for ev in ev_nodes:
+        c.live_map[ev.short_id] = ev.id
+        c.all_nodes[ev.id] = ev
+        c.ev_index.add(ev.id, ev.embedding)
+        raw_ev_url = extract_evidence_url(ev.content) or extract_evidence_url(
+            ev.source_description
+        )
+        if raw_ev_url:
+            c.seen_urls[normalize_url(raw_ev_url)] = ev.id
+        await c.store.create_edge(
+            c.tx,
+            Edge(src=task_nid, tgt=ev.id, etype=EdgeType.PRODUCED),
+        )
+    if ev_nodes:
+        c.ops_applied += 1
+    else:
+        log.debug(
+            "EV_OP_EMPTY: EvidenceOp for task=%s returned no nodes "
+            "(GA-gated, deduped, or embed failed)",
+            op.task_short_id,
+        )
+        c.op_failures += 1
+
+
+async def _apply_dead_end(op: DeadEndOp, op_idx: int, c: _OpCtx) -> None:
+    task_nid = c.live_map.get(op.task_short_id)
+    if not task_nid:
+        log.warning(
+            "OP_REF_MISS: DeadEndOp task=%s — skipping orphan",
+            op.task_short_id,
+        )
+        c.op_failures += 1
+        return
+    existing = await c.store.get_node(c.tx, task_nid, NodeLabel.TASK)
+    if isinstance(existing, TaskNode) and existing.is_terminal:
+        log.warning(
+            "OP_TERMINAL_SKIP: DeadEndOp on %s ignored (status=%s)",
+            op.task_short_id,
+            existing.status.value,
+        )
+        c.op_failures += 1
+        return
+    pre_de = c.pre_embs.get(op_idx)
+    if pre_de is not None:
+        de_emb = pre_de.vec
+    else:
+        de_et = await resolve_embed_text(op.description, c.llm, stored=op.embed_text or "")
+        de_emb = await c.embedder.embed_doc(de_et)
+    await c.store.update_node(
+        c.tx,
+        task_nid,
+        TaskPatch(
+            status=TaskStatus.FAILED,
+            result_summary=op.description,
+            result_embedding=de_emb,
+        ),
+    )
+    refreshed = await c.store.get_node(c.tx, task_nid, NodeLabel.TASK)
+    if refreshed is not None:
+        c.all_nodes[task_nid] = refreshed
+    c.ops_applied += 1
+
+
+async def _apply_call(op: CallOp, c: _OpCtx) -> None:
+    task_nid = c.live_map.get(op.task_short_id)
+    if not task_nid:
+        log.warning(
+            "OP_REF_MISS: CallOp task=%s tool=%s not in live_map",
+            op.task_short_id,
+            op.tool_name,
+        )
+        c.op_failures += 1
+        return
+    existing = c.all_nodes.get(task_nid)
+    if isinstance(existing, TaskNode) and existing.is_terminal:
+        log.warning(
+            "OP_TERMINAL_SKIP: CallOp on %s ignored (status=%s)",
+            op.task_short_id,
+            existing.status.value,
+        )
+        c.op_failures += 1
+        return
+    idem_key = IdempotencyStore.make_key(task_nid, op.tool_name, op.params_json)
+    c.pending_calls.append(PendingCall(op=op, task_nid=task_nid, idem_key=idem_key))
+
+
+async def _apply_compose(op: ComposeOp, op_idx: int, c: _OpCtx) -> None:
+    parent_nid = c.live_map.get(op.parent_short_id)
+    if not parent_nid:
+        log.warning(
+            "OP_REF_MISS: ComposeOp parent=%s not in live_map",
+            op.parent_short_id,
+        )
+        c.op_failures += 1
+        return
+    existing = await c.store.get_node(c.tx, parent_nid, NodeLabel.TASK)
+    if isinstance(existing, TaskNode) and existing.is_terminal:
+        log.warning(
+            "OP_TERMINAL_SKIP: ComposeOp on %s ignored (status=%s)",
+            op.parent_short_id,
+            existing.status.value,
+        )
+        c.op_failures += 1
+        return
+    siblings = await get_children(c.tx, parent_nid, session_id=c.session_id)
+    p_status = _compose_parent_status(siblings)
+    pre_comp = c.pre_embs.get(op_idx)
+    if pre_comp is not None:
+        res_emb = pre_comp.vec
+    else:
+        compose_et = await resolve_embed_text(op.synthesis, c.llm, stored=op.embed_text)
+        res_emb = await c.embedder.embed_doc(compose_et)
+    patch = TaskPatch(
+        result_summary=op.synthesis,
+        status=p_status,
+        result_embedding=res_emb,
+    )
+    await c.store.update_node(c.tx, parent_nid, patch)
+    refreshed = await c.store.get_node(c.tx, parent_nid, NodeLabel.TASK)
+    if refreshed is not None:
+        c.all_nodes[parent_nid] = refreshed
+    c.ops_applied += 1
+
+
+async def _apply_synthesize(op: SynthesizeOp, op_idx: int, c: _OpCtx) -> None:
+    pre = c.pre_embs.get(op_idx)
+    if pre is not None:
+        syn_et = pre.resolved_text
+        syn_emb = pre.vec
+    else:
+        syn_et = op.embed_text or clean_for_embedding(op.summary)
+        syn_emb = await c.embedder.embed_doc(syn_et)
+    dup_nid = c.ev_index.find_dup(syn_emb, c.config.embed.semantic_dedup_threshold)
+    if dup_nid != EMPTY_NODE_ID:
+        log.debug(
+            "SYNTH_DEDUP: synthesis matched existing evidence %s at threshold=%.2f",
+            dup_nid,
+            c.config.embed.semantic_dedup_threshold,
+        )
+        await c.store.create_edge(c.tx, Edge(src=c.task.id, tgt=dup_nid, etype=EdgeType.PRODUCED))
+        for src_sid in op.evidence_short_ids:
+            if not src_sid.startswith("e-"):
+                continue
+            src_nid = c.live_map.get(src_sid)
+            if src_nid and src_nid != dup_nid:
+                await c.store.create_edge(
+                    c.tx,
+                    Edge(src=dup_nid, tgt=src_nid, etype=EdgeType.SUPERSEDES),
+                )
+                await c.store.update_node(c.tx, src_nid, EvidencePatch(superseded=True))
+                c.ev_index.remove(src_nid)
+                old = c.all_nodes.get(src_nid)
+                if isinstance(old, EvidenceNode):
+                    c.all_nodes[src_nid] = replace(old, superseded=True)
+        c.ops_applied += 1
+        return
+    syn_ga = normalize_cosine(_cos_sim(syn_emb, c.goal_query_emb))
+    gate_val = soft_gate(syn_ga, c.config.embed.evidence_ga_floor)
+    if gate_val < GATE_REJECTION_THRESHOLD:
+        log.info(
+            "SYNTH_GA_GATE: synthesis ga=%.3f gate=%.3f < rejection=%.3f — skipped",
+            syn_ga,
+            gate_val,
+            GATE_REJECTION_THRESHOLD,
+        )
+        c.op_failures += 1
+        return
+    syn_strength = evidence_strength(
+        syn_ga, c.config.embed.strength_floor, c.config.embed.strength_ceil
+    )
+    syn_ev = await make_evidence(
+        c.store,
+        c.tx,
+        op.summary,
+        syn_strength,
+        c.embedder,
+        source_description="synthesis",
+        embed_text=op.embed_text,
+        precomputed_emb=syn_emb,
+    )
+    c.live_map[syn_ev.short_id] = syn_ev.id
+    c.all_nodes[syn_ev.id] = syn_ev
+    c.ev_index.add(syn_ev.id, syn_ev.embedding)
+    await c.store.create_edge(c.tx, Edge(src=c.task.id, tgt=syn_ev.id, etype=EdgeType.PRODUCED))
+    superseded_sids: list[str] = []
+    for src_sid in op.evidence_short_ids:
+        if not src_sid.startswith("e-"):
+            log.warning("SYNTH_SKIP: %s is not evidence, cannot supersede", src_sid)
+            continue
+        src_nid = c.live_map.get(src_sid)
+        if src_nid:
+            await c.store.create_edge(
+                c.tx,
+                Edge(src=syn_ev.id, tgt=src_nid, etype=EdgeType.SUPERSEDES),
+            )
+            await c.store.update_node(c.tx, src_nid, EvidencePatch(superseded=True))
+            c.ev_index.remove(src_nid)
+            old = c.all_nodes.get(src_nid)
+            if isinstance(old, EvidenceNode):
+                c.all_nodes[src_nid] = replace(old, superseded=True)
+            superseded_sids.append(src_sid)
+    if superseded_sids:
+        log.info(
+            "SYNTH_SUPERSEDE: %s replaces %s (ga=%.3f str=%.3f)",
+            syn_ev.short_id,
+            superseded_sids,
+            syn_ga,
+            syn_strength,
+        )
+    c.ops_applied += 1
 
 
 async def apply_graph_ops(
@@ -395,14 +824,6 @@ async def apply_graph_ops(
     shared dedup state (URL fingerprints, content hashes, evidence
     index) that Phase 2 carries forward into call execution.
     """
-    store = ctx.store
-    config = ctx.config
-    embedder = ctx.embedder
-    goal_query_emb = ctx.goal_query_emb
-    llm = ctx.llm
-
-    ops_applied = 0
-    op_failures = 0
     live_map: dict[ShortId, NodeId] = dict(snapshot.short_id_map)
     seen_urls: dict[str, NodeId] = {}
     content_hashes: set[int] = set()
@@ -416,408 +837,52 @@ async def apply_graph_ops(
             _, body = split_evidence_header(node.content)
             content_hashes.add(content_fingerprint(body or node.content))
 
-    ev_index = EvidenceIndex(all_nodes)
-    pending_calls: list[PendingCall] = []
+    c = _OpCtx(
+        store=ctx.store,
+        config=ctx.config,
+        embedder=ctx.embedder,
+        goal_query_emb=ctx.goal_query_emb,
+        llm=ctx.llm,
+        tx=tx,
+        task=task,
+        live_map=live_map,
+        seen_urls=seen_urls,
+        content_hashes=content_hashes,
+        all_nodes=all_nodes,
+        ev_index=EvidenceIndex(all_nodes),
+        pending_calls=[],
+        pre_embs=pre_embs,
+        session_id=ctx.session_id,
+    )
 
     ordered_ops = _compose_last(operations)
 
     for op_idx, op in ordered_ops:
         try:
             if isinstance(op, CreateOp):
-                child_id = new_node_id()
-                child_sid = (
-                    op.short_id
-                    if op.short_id and op.short_id not in live_map
-                    else store.next_short_id(ShortIdPrefix.TASK)
-                )
-                pre = pre_embs.get(op_idx)
-                if pre is not None:
-                    child_emb = pre.vec
-                    child_et = pre.resolved_text or op.embed_text
-                else:
-                    log.warning(
-                        "EMBED_IN_TX: op[%d] missing precomputed embedding — "
-                        "embedding inside transaction (increases deadlock risk)",
-                        op_idx,
-                    )
-                    child_et = await resolve_embed_text(
-                        op.description, ctx.llm, stored=op.embed_text
-                    )
-                    child_emb = await embedder.embed_doc(child_et)
-
-                for existing_task in iter_tasks(all_nodes):
-                    if not existing_task.has_embedding:
-                        continue
-                    sim = _cos_sim(child_emb, existing_task.embedding)
-                    if sim >= config.embed.semantic_dedup_threshold:
-                        log.warning(
-                            "CREATE_DEDUP: aliasing %s to existing '%s' (sim=%.3f)",
-                            child_sid,
-                            existing_task.description[:60],
-                            sim,
-                        )
-                        live_map[child_sid] = existing_task.id
-                        await store.create_edge(
-                            tx,
-                            Edge(
-                                src=existing_task.id,
-                                tgt=task.id,
-                                etype=EdgeType.SUBTASK_OF,
-                            ),
-                        )
-                        for dep_sid in op.depends:
-                            dep_nid = live_map.get(dep_sid)
-                            if dep_nid and dep_nid != task.id:
-                                await store.create_edge(
-                                    tx,
-                                    Edge(
-                                        src=existing_task.id,
-                                        tgt=dep_nid,
-                                        etype=EdgeType.DEPENDS_ON,
-                                    ),
-                                )
-                        ops_applied += 1
-                        break
-                else:
-                    child = TaskNode(
-                        id=child_id,
-                        short_id=child_sid,
-                        description=op.description,
-                        embed_text=child_et,
-                        prepared_prompt=op.prompt,
-                        antifocus=op.antifocus,
-                        embedding=child_emb,
-                        created_at=time.time(),
-                    )
-                    await store.create_node(tx, child)
-                    edge_ok = await store.create_edge(
-                        tx,
-                        Edge(src=child_id, tgt=task.id, etype=EdgeType.SUBTASK_OF),
-                    )
-                    if not edge_ok:
-                        log.warning(
-                            "CREATE_ORPHAN_CLEANUP: %s edge to parent %s failed — "
-                            "deleting orphaned node to prevent graph contamination",
-                            child_sid,
-                            task.short_id,
-                        )
-                        await tx.run(
-                            "MATCH (n:Node {id: $id}) DETACH DELETE n",
-                            id=str(child_id),
-                        )
-                        op_failures += 1
-                        continue
-                    live_map[child_sid] = child_id
-                    all_nodes[child_id] = child
-                    for dep_sid in op.depends:
-                        dep_nid = live_map.get(dep_sid)
-                        if dep_nid and dep_nid != task.id:
-                            await store.create_edge(
-                                tx,
-                                Edge(src=child_id, tgt=dep_nid, etype=EdgeType.DEPENDS_ON),
-                            )
-                        elif dep_nid == task.id:
-                            log.debug(
-                                "SKIP_CIRCULAR_DEP: child=%s depends_on parent=%s",
-                                child_sid,
-                                task.short_id,
-                            )
-                        elif dep_nid is None:
-                            log.warning(
-                                "DEP_REF_MISS: child=%s depends_on=%s not in live_map — "
-                                "ordering constraint lost",
-                                child_sid,
-                                dep_sid,
-                            )
-                    ops_applied += 1
-
+                await _apply_create(op, op_idx, c)
             elif isinstance(op, UpdateOp):
-                upd_nid = live_map.get(op.short_id)
-                if not upd_nid:
-                    log.warning(
-                        "OP_REF_MISS: UpdateOp short_id=%s not in live_map",
-                        op.short_id,
-                    )
-                    op_failures += 1
-                    continue
-                existing = await store.get_node(tx, upd_nid, NodeLabel.TASK)
-                if isinstance(existing, TaskNode) and existing.is_terminal:
-                    log.warning(
-                        "OP_TERMINAL_SKIP: UpdateOp on %s ignored (status=%s)",
-                        op.short_id,
-                        existing.status.value,
-                    )
-                    op_failures += 1
-                    continue
-                pre_upd = pre_embs.get(op_idx)
-                rs_emb = pre_upd.vec if pre_upd is not None else EMPTY_EMBEDDING
-                if op.result_summary and is_empty_embedding(rs_emb):
-                    result_et = await resolve_embed_text(
-                        op.result_summary, llm, stored=op.embed_text
-                    )
-                    rs_emb = await embedder.embed_doc(result_et)
-                patch = TaskPatch(
-                    status=TaskStatus.DONE if op.result_summary.strip() else None,
-                    result_summary=op.result_summary or None,
-                    result_embedding=rs_emb if not is_empty_embedding(rs_emb) else None,
-                )
-                if (
-                    patch.status is None
-                    and patch.result_summary is None
-                    and patch.result_embedding is None
-                ):
-                    op_failures += 1
-                    log.debug("OP_EMPTY_PATCH: UpdateOp %s — nothing to apply", op.short_id)
-                    continue
-                await store.update_node(tx, upd_nid, patch)
-                refreshed = await store.get_node(tx, upd_nid, NodeLabel.TASK)
-                if refreshed is not None:
-                    all_nodes[upd_nid] = refreshed
-                ops_applied += 1
-
+                await _apply_update(op, op_idx, c)
             elif isinstance(op, EvidenceOp):
-                task_nid = live_map.get(op.task_short_id)
-                if not task_nid:
-                    log.warning(
-                        "OP_REF_MISS: EvidenceOp task=%s — skipping",
-                        op.task_short_id,
-                    )
-                    op_failures += 1
-                    continue
-                task_node = all_nodes.get(task_nid)
-                if isinstance(task_node, TaskNode) and task_node.is_terminal:
-                    log.warning(
-                        "EV_TERMINAL_SKIP: task=%s status=%s — evidence not attached "
-                        "(LLM submitted evidence for a terminal task)",
-                        op.task_short_id,
-                        task_node.status.value,
-                    )
-                    op_failures += 1
-                    continue
-                pre_ev = pre_embs.get(op_idx)
-                if pre_ev is not None and not is_empty_embedding(pre_ev.vec):
-                    dup_nid = ev_index.find_dup(pre_ev.vec, config.embed.semantic_dedup_threshold)
-                    if dup_nid != EMPTY_NODE_ID:
-                        log.debug(
-                            "EV_OP_DEDUP: EvidenceOp content matched %s",
-                            dup_nid,
-                        )
-                        await store.create_edge(
-                            tx,
-                            Edge(src=task_nid, tgt=dup_nid, etype=EdgeType.PRODUCED),
-                        )
-                        ops_applied += 1
-                        continue
-                ev_nodes = await ingest_evidence(
-                    store,
-                    tx,
-                    op.content,
-                    embedder,
-                    goal_query_emb,
-                    content_hashes,
-                    embed_text=op.embed_text,
-                    ga_floor=config.embed.evidence_ga_floor,
-                    strength_floor=config.embed.strength_floor,
-                    strength_ceil=config.embed.strength_ceil,
-                    precomputed_emb=pre_ev.vec if pre_ev is not None else EMPTY_EMBEDDING,
-                )
-                for ev in ev_nodes:
-                    live_map[ev.short_id] = ev.id
-                    all_nodes[ev.id] = ev
-                    ev_index.add(ev.id, ev.embedding)
-                    raw_ev_url = extract_evidence_url(ev.content) or extract_evidence_url(
-                        ev.source_description
-                    )
-                    if raw_ev_url:
-                        seen_urls[normalize_url(raw_ev_url)] = ev.id
-                    await store.create_edge(
-                        tx,
-                        Edge(src=task_nid, tgt=ev.id, etype=EdgeType.PRODUCED),
-                    )
-                if ev_nodes:
-                    ops_applied += 1
-                else:
-                    log.debug(
-                        "EV_OP_EMPTY: EvidenceOp for task=%s returned no nodes "
-                        "(GA-gated, deduped, or embed failed)",
-                        op.task_short_id,
-                    )
-                    op_failures += 1
-
+                await _apply_evidence(op, op_idx, c)
             elif isinstance(op, DeadEndOp):
-                task_nid = live_map.get(op.task_short_id)
-                if not task_nid:
-                    log.warning(
-                        "OP_REF_MISS: DeadEndOp task=%s — skipping orphan",
-                        op.task_short_id,
-                    )
-                    op_failures += 1
-                    continue
-                pre_de = pre_embs.get(op_idx)
-                if pre_de is not None:
-                    de_emb = pre_de.vec
-                else:
-                    de_et = await resolve_embed_text(
-                        op.description, llm, stored=op.embed_text or ""
-                    )
-                    de_emb = await embedder.embed_doc(de_et)
-                await store.update_node(
-                    tx,
-                    task_nid,
-                    TaskPatch(
-                        status=TaskStatus.FAILED,
-                        result_summary=op.description,
-                        result_embedding=de_emb,
-                    ),
-                )
-                refreshed = await store.get_node(tx, task_nid, NodeLabel.TASK)
-                if refreshed is not None:
-                    all_nodes[task_nid] = refreshed
-                ops_applied += 1
-
+                await _apply_dead_end(op, op_idx, c)
             elif isinstance(op, CallOp):
-                task_nid = live_map.get(op.task_short_id)
-                if not task_nid:
-                    log.warning(
-                        "OP_REF_MISS: CallOp task=%s tool=%s not in live_map",
-                        op.task_short_id,
-                        op.tool_name,
-                    )
-                    op_failures += 1
-                    continue
-                idem_key = IdempotencyStore.make_key(task_nid, op.tool_name, op.params_json)
-                pending_calls.append(PendingCall(op=op, task_nid=task_nid, idem_key=idem_key))
-
+                await _apply_call(op, c)
             elif isinstance(op, ComposeOp):
-                parent_nid = live_map.get(op.parent_short_id)
-                if not parent_nid:
-                    log.warning(
-                        "OP_REF_MISS: ComposeOp parent=%s not in live_map",
-                        op.parent_short_id,
-                    )
-                    op_failures += 1
-                    continue
-                existing = await store.get_node(tx, parent_nid, NodeLabel.TASK)
-                if isinstance(existing, TaskNode) and existing.is_terminal:
-                    log.warning(
-                        "OP_TERMINAL_SKIP: ComposeOp on %s ignored (status=%s)",
-                        op.parent_short_id,
-                        existing.status.value,
-                    )
-                    op_failures += 1
-                    continue
-                siblings = await get_children(tx, parent_nid)
-                p_status = _compose_parent_status(siblings)
-                pre_comp = pre_embs.get(op_idx)
-                if pre_comp is not None:
-                    res_emb = pre_comp.vec
-                else:
-                    compose_et = await resolve_embed_text(op.synthesis, llm, stored=op.embed_text)
-                    res_emb = await embedder.embed_doc(compose_et)
-                patch = TaskPatch(
-                    result_summary=op.synthesis,
-                    status=p_status,
-                    result_embedding=res_emb,
-                )
-                await store.update_node(tx, parent_nid, patch)
-                refreshed = await store.get_node(tx, parent_nid, NodeLabel.TASK)
-                if refreshed is not None:
-                    all_nodes[parent_nid] = refreshed
-                ops_applied += 1
-
+                await _apply_compose(op, op_idx, c)
             elif isinstance(op, SynthesizeOp):
-                syn_et = op.embed_text or clean_for_embedding(op.summary)
-                syn_emb = await embedder.embed_doc(syn_et)
-                dup_nid = ev_index.find_dup(syn_emb, config.embed.semantic_dedup_threshold)
-                if dup_nid != EMPTY_NODE_ID:
-                    log.debug(
-                        "SYNTH_DEDUP: synthesis matched existing evidence %s at threshold=%.2f",
-                        dup_nid,
-                        config.embed.semantic_dedup_threshold,
-                    )
-                    await store.create_edge(
-                        tx, Edge(src=task.id, tgt=dup_nid, etype=EdgeType.PRODUCED)
-                    )
-                    for src_sid in op.evidence_short_ids:
-                        if not src_sid.startswith("e-"):
-                            continue
-                        src_nid = live_map.get(src_sid)
-                        if src_nid and src_nid != dup_nid:
-                            await store.create_edge(
-                                tx,
-                                Edge(src=dup_nid, tgt=src_nid, etype=EdgeType.SUPERSEDES),
-                            )
-                            await store.update_node(tx, src_nid, EvidencePatch(superseded=True))
-                            ev_index.remove(src_nid)
-                            old = all_nodes.get(src_nid)
-                            if isinstance(old, EvidenceNode):
-                                all_nodes[src_nid] = replace(old, superseded=True)
-                    ops_applied += 1
-                    continue
-                syn_ga = normalize_cosine(_cos_sim(syn_emb, goal_query_emb))
-                gate_val = soft_gate(syn_ga, config.embed.evidence_ga_floor)
-                if gate_val < 1e-6:
-                    log.info(
-                        "SYNTH_GA_GATE: synthesis ga=%.3f below floor=%.3f — skipped",
-                        syn_ga,
-                        config.embed.evidence_ga_floor,
-                    )
-                    op_failures += 1
-                    continue
-                syn_strength = evidence_strength(
-                    syn_ga, config.embed.strength_floor, config.embed.strength_ceil
-                )
-                syn_ev = await make_evidence(
-                    store,
-                    tx,
-                    op.summary,
-                    syn_strength,
-                    embedder,
-                    source_description="synthesis",
-                    embed_text=op.embed_text,
-                    precomputed_emb=syn_emb,
-                )
-                live_map[syn_ev.short_id] = syn_ev.id
-                all_nodes[syn_ev.id] = syn_ev
-                ev_index.add(syn_ev.id, syn_ev.embedding)
-                await store.create_edge(
-                    tx, Edge(src=task.id, tgt=syn_ev.id, etype=EdgeType.PRODUCED)
-                )
-                superseded_sids: list[str] = []
-                for src_sid in op.evidence_short_ids:
-                    if not src_sid.startswith("e-"):
-                        log.warning("SYNTH_SKIP: %s is not evidence, cannot supersede", src_sid)
-                        continue
-                    src_nid = live_map.get(src_sid)
-                    if src_nid:
-                        await store.create_edge(
-                            tx,
-                            Edge(src=syn_ev.id, tgt=src_nid, etype=EdgeType.SUPERSEDES),
-                        )
-                        await store.update_node(tx, src_nid, EvidencePatch(superseded=True))
-                        ev_index.remove(src_nid)
-                        old = all_nodes.get(src_nid)
-                        if isinstance(old, EvidenceNode):
-                            all_nodes[src_nid] = replace(old, superseded=True)
-                        superseded_sids.append(src_sid)
-                if superseded_sids:
-                    log.info(
-                        "SYNTH_SUPERSEDE: %s replaces %s (ga=%.3f str=%.3f)",
-                        syn_ev.short_id,
-                        superseded_sids,
-                        syn_ga,
-                        syn_strength,
-                    )
-                ops_applied += 1
-
+                await _apply_synthesize(op, op_idx, c)
+            else:
+                pass
         except ImmutableNodeError as exc:
-            op_failures += 1
+            c.op_failures += 1
             log.warning("OP_IMMUTABLE: op=%s ref=%s node=%s", type(op).__name__, _op_ref(op), exc)
         except NodeNotFoundError as exc:
-            op_failures += 1
+            c.op_failures += 1
             log.warning("OP_NOT_FOUND: op=%s ref=%s node=%s", type(op).__name__, _op_ref(op), exc)
         except (httpx.HTTPError, OSError, ValueError) as exc:
-            op_failures += 1
+            c.op_failures += 1
             log.warning(
                 "OP_NETWORK_FAIL: op=%s ref=%s err=%s(%s)",
                 type(op).__name__,
@@ -826,7 +891,7 @@ async def apply_graph_ops(
                 str(exc)[:200],
             )
         except Exception as exc:
-            op_failures += 1
+            c.op_failures += 1
             log.error(
                 "OP_UNEXPECTED: op=%s ref=%s err=%s(%s)",
                 type(op).__name__,
@@ -838,21 +903,21 @@ async def apply_graph_ops(
     op_summary = dict(Counter(type(op).__name__ for _, op in ordered_ops))
     log.info(
         "GRAPH_OPS: applied=%d failed=%d calls=%d types=%s",
-        ops_applied,
-        op_failures,
-        len(pending_calls),
+        c.ops_applied,
+        c.op_failures,
+        len(c.pending_calls),
         op_summary,
     )
 
     graph_result = GraphOpsResult(
-        ev_index=ev_index,
-        seen_urls=seen_urls,
-        content_hashes=content_hashes,
-        all_nodes=all_nodes,
-        ops_applied=ops_applied,
-        op_failures=op_failures,
+        ev_index=c.ev_index,
+        seen_urls=c.seen_urls,
+        content_hashes=c.content_hashes,
+        all_nodes=c.all_nodes,
+        ops_applied=c.ops_applied,
+        op_failures=c.op_failures,
     )
-    return graph_result, tuple(pending_calls)
+    return graph_result, tuple(c.pending_calls)
 
 
 async def execute_calls_and_ingest(
@@ -888,7 +953,8 @@ async def execute_calls_and_ingest(
         seen_keys.add(pc.idem_key)
         unique_pending.append(pc)
 
-    per_call_budget = time_budget_s / max(1, len(unique_pending)) if time_budget_s > 0 else 0.0
+    n_unique = max(1, len(unique_pending))
+    per_call_budget = max(30.0, time_budget_s / n_unique) if time_budget_s > 0 else 0.0
     raw_results = await asyncio.gather(
         *(
             execute_tool(
@@ -1000,6 +1066,7 @@ async def execute_calls_and_ingest(
     ev_index = graph_result.ev_index
     all_nodes = graph_result.all_nodes
     sem_dedup_count = 0
+    staged_hashes: set[int] = set()
 
     async with store.transaction() as tx:
         for src, tgt in url_dedup_edges:
@@ -1015,7 +1082,7 @@ async def execute_calls_and_ingest(
             )
             if dup_nid_sem != EMPTY_NODE_ID:
                 sem_dedup_count += 1
-                content_hashes.add(ingest_item.fp)
+                staged_hashes.add(ingest_item.fp)
                 call_dedup_linked[ingest_item.call_idx] += 1
                 if ingest_item.url:
                     seen_urls[ingest_item.url] = dup_nid_sem
@@ -1038,9 +1105,10 @@ async def execute_calls_and_ingest(
                 ga_floor=config.embed.evidence_ga_floor,
                 strength_floor=config.embed.strength_floor,
                 strength_ceil=config.embed.strength_ceil,
+                staged_hashes=staged_hashes,
             )
             if ev_nodes:
-                content_hashes.add(ingest_item.fp)
+                staged_hashes.add(ingest_item.fp)
             call_ingested[ingest_item.call_idx] += len(ev_nodes)
             for ev in ev_nodes:
                 all_nodes[ev.id] = ev
@@ -1051,6 +1119,8 @@ async def execute_calls_and_ingest(
                 )
             if ingest_item.url and ev_nodes:
                 seen_urls[ingest_item.url] = ev_nodes[0].id
+
+    content_hashes.update(staged_hashes)
 
     total_items = 0
     total_ingested = 0
@@ -1134,6 +1204,10 @@ async def execute_calls_and_ingest(
         n_evidence,
         len(all_nodes),
     )
+
+    from lethe.progress import emit as _emit_graph
+
+    _emit_graph(f"Organized {n_evidence} findings across {n_tasks} topics")
 
     return ApplyResult(
         ops_applied=ops_applied, op_failures=op_failures, zero_yield_calls=zero_yield_calls
