@@ -1,9 +1,9 @@
 """Content extraction adapters -- each produces tuple[str, ...] chunks.
 
-Content arrives via two paths: CloakBrowser (Tor-proxied CDP rendering)
-and clearnet HTTP fallback (direct httpx GET + Trafilatura extraction).
-Adapters process the output into embeddable chunks. The orchestrator
-(search/fetch.py) tries Tor first, falls back to clearnet on failure.
+Content arrives via two paths: CloakBrowser (CDP rendering) and HTTP
+fallback (httpx GET + Trafilatura). An optional SOCKS proxy can be
+configured for the fallback path. Adapters process output into
+embeddable chunks.
 
 Modules:
     html  -- trafilatura extraction from rendered HTML + lxml title parsing
@@ -13,8 +13,15 @@ Modules:
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 from urllib.parse import urlparse
+
+log = logging.getLogger(__name__)
+
+_ALLOWED_SCHEMES: frozenset[str] = frozenset({"http", "https"})
+"""Only http(s) URLs are fetchable — reject file://, data:, javascript:, etc."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,18 +37,14 @@ class FetchResult:
     chunks: tuple[str, ...]
     title: str = ""
 
-    @property
-    def is_empty(self) -> bool:
-        """True when this is the empty sentinel (no content extracted)."""
-        return len(self.chunks) == 0
-
 
 EMPTY_FETCH: FetchResult = FetchResult(url="", chunks=())
 
 
 _BLOCKED_HOSTS: frozenset[str] = frozenset(
     {
-        # Social media walled gardens — login required, no public content
+        # === TECHNICALLY UNFETCHABLE ===
+        # Login-required walled gardens — no public content extractable
         "facebook.com",
         "instagram.com",
         "tiktok.com",
@@ -55,7 +58,7 @@ _BLOCKED_HOSTS: frozenset[str] = frozenset(
         "discord.gg",
         "t.me",
         "telegram.org",
-        # App stores / non-textual / Google services
+        # Google services — require auth or non-textual
         "apps.apple.com",
         "play.google.com",
         "photos.google.com",
@@ -65,156 +68,43 @@ _BLOCKED_HOSTS: frozenset[str] = frozenset(
         "maps.google.com",
         "search.google.com",
         "chrome.google.com",
-        # E-commerce / real estate / retail — never research-relevant
-        "amazon.com",
-        "ebay.com",
-        "walmart.com",
-        "bestbuy.com",
-        "homedepot.com",
-        "homes.com",
-        "zillow.com",
-        "realtor.com",
-        "agoda.com",
-        # Travel / booking
-        "kayak.com",
-        "expedia.com",
-        "booking.com",
-        "hotels.com",
-        "travelated.com",
-        "tripadvisor.com",
-        # Gaming / entertainment / sports
-        "xbox.com",
-        "store.steampowered.com",
-        "steamstatic.com",
-        "flashscore.com",
-        "livescore.com",
-        "speedtest.net",
-        "avicasino.com",
-        "downloadfestival.co.uk",
-        # Food / restaurants / lifestyle
-        "zomato.com",
-        "yelp.com",
-        "athome.com",
-        # Support / help / non-research platforms
         "support.google.com",
         "workspace.google.com",
-        "techmeme.com",
-        "codesandbox.io",
-        # Non-research generics
-        "duolingo.com",
-        "canva.com",
-        "quillbot.com",
-        "apkpure.com",
-        "idealista.it",
-        "indeed.com",
-        "aboutyou.com",
-        "aboutyou.de",
-        "m.aboutyou.de",
-        "globalindustrial.com",
-        "trackcargo.co",
-        "curvesbyseanbrown.com",
-        "defilllama.at",
-        "avi-on.com",
-        "sign.com",
-        "examples.com",
-        "projectmanager.com",
-        "nationalgridus.com",
-        "findhelp.org",
-        "osha.gov",
-        "isro.gov.in",
-        "detail.chiebukuro.yahoo.co.jp",
-        "reclamefolder.nl",
-        "app.v1-aave.com",
-        "aave-finance.com",
-        # SPA/dashboard — render large HTML but trafilatura extracts nothing
+        # SPA/dashboard — render megabytes of JS but trafilatura extracts nothing
         "rootdata.com",
         "binance.com",
-        "coinmarketcap.com",
         "debank.com",
         "tradingview.com",
         "coingecko.com",
-        # Exchange/trading — login-gated or irrelevant noise
-        "studocu.com",
-        "bitcoinira.com",
-        "lobehub.com",
-        "kucoin.com",
-        "bitstamp.net",
-        "mexc.co",
-        "deezer.com",
-        # Generic non-research domains that appear as SearXNG noise
-        "zhihu.com",
-        "ricardo.ch",
-        "hub.misk.org.sa",
-        "misk.org.sa",
+        "coinmarketcap.com",
+        # Email / auth portals — unfetchable
         "outlook.com",
         "outlook.office.com",
+        "outlook.live.com",
         "signup.live.com",
-        "52pojie.cn",
-        "jingyan.baidu.com",
-        "forums.commentcamarche.net",
-        "tenforums.com",
         "fr.mail.yahoo.com",
         "mail.yahoo.com",
-        "betika.com",
-        # Tor-hostile or irrelevant — observed in production runs
-        "blablacar.fr",
-        "caisse-epargne.fr",
-        "askubuntu.com",
-        "docs.unity.com",
-        "seloger.com",
-        "superimmo.com",
-        "coteparticuliers.com",
-        "leboncoin.fr",
-        "redbull.com",
-        "kicker.de",
-        "kicker.ch",
-        "kicker.at",
-        "m6.fr",
-        "groupem6.fr",
-        "lpp.com",
-        "fightwearshop.eu",
-        "tvn24.pl",
-        "digitalcitizen.life",
-        "keysight.com",
-        "tastycrypto.com",
-        # Japanese welfare/care sites — irrelevant noise from SearXNG
-        "kaigokensaku.mhlw.go.jp",
-        "fukushijinzai.metro.tokyo.lg.jp",
-        "ansinkaigo.jp",
-        "minnanofukushi.com",
-        # French/EU entertainment and telecom — Tor-hostile
-        "jeuxvideo.com",
-        "aldi-nord.de",
-        "a1.net",
-        "telekom.de",
-        # Low-value Q&A / noise
-        "justanswer.com",
-        "mspoweruser.com",
-        # Misc noise domains
-        "excel.cloud.microsoft.com",
-        "techcommunity.microsoft.com",
-        "wanteatfood.com",
-        "uptogo.com.tw",
-        "storesinfo.com",
-        "techbloat.com",
-        "hostmerchantservices.com",
-        "quantumrun.com",
-        "beatable.co",
-        "knaken.eu",
-        # Phishing / typosquat domains (defilllama, defilama, etc.)
+        # Phishing / typosquat domains (impersonating legitimate services)
         "defilama.com",
         "defil1ama.com",
         "defilllama.com",
+        "defilllama.at",
         "home-defi.net",
         "cryip.co",
-        "worldcupwiki.com",
-        "geckoterminal.com",
+        "app.v1-aave.com",
+        "aave-finance.com",
+        "us-microsoft.com",
     }
 )
-"""Domains that are truly unfetchable or never relevant to research.
-Walled gardens (login-required social media), non-textual content,
-irrelevant noise. Tor-hostile domains (medium.com, etherscan.io, etc.)
-are NOT blocked — they get fetched via clearnet HTTP fallback."""
+"""Domains that are TECHNICALLY unfetchable or actively malicious.
+
+Only includes: login-required walled gardens, SPA-only rendering where
+trafilatura extracts nothing, email/auth portals, and phishing domains.
+
+Content relevance (noise vs signal) is determined algebraically downstream
+by goal-alignment scoring and NLI coherence — NOT by domain heuristics.
+Domains that CAN be fetched and might contain useful content (even if
+usually irrelevant) are NOT blocked here."""
 
 _BLOCKED_EXTENSIONS: frozenset[str] = frozenset(
     {
@@ -253,6 +143,9 @@ def is_blocked_host(host: str) -> bool:
     Walks up the domain hierarchy: for ``sub.example.com`` checks
     ``sub.example.com``, ``example.com``, ``com`` against the frozenset.
     O(depth) with frozenset lookups — constant per domain level.
+
+    Only blocks TECHNICALLY unfetchable domains (login walls, SPAs).
+    Content relevance is handled algebraically by GA/NLI downstream.
     """
     if host in _BLOCKED_HOSTS:
         return True
@@ -260,31 +153,53 @@ def is_blocked_host(host: str) -> bool:
     return any(".".join(parts[i:]) in _BLOCKED_HOSTS for i in range(1, len(parts)))
 
 
+def normalize_domain(url: str) -> str:
+    """Extract and normalize domain: lowercase, strip www. prefix.
+
+    Uses ``hostname`` (not ``netloc``) to exclude port numbers and
+    embedded credentials — prevents blocklist bypasses via explicit
+    port or ``user:pass@host`` URLs.
+    """
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower().removeprefix("www.")
+    return host
+
+
 def is_fetchable_url(url: str) -> bool:
     """Pre-filter URLs that will almost always fail or waste resources.
 
-    Rejects blocked hosts (walled gardens, noise) and binary file extensions.
+    Rejects non-http(s) schemes, URLs with embedded credentials, blocked
+    hosts (walled gardens, noise), and binary file extensions.
     Content relevance is determined downstream by goal-alignment scoring.
     """
     parsed = urlparse(url)
-    host = parsed.netloc.lower().removeprefix("www.")
+    if parsed.scheme not in _ALLOWED_SCHEMES:
+        return False
+    if parsed.username or parsed.password:
+        return False
+    host = normalize_domain(url)
+    if not host:
+        return False
     if is_blocked_host(host):
         return False
-    path_lower = parsed.path.lower()
-    return not any(path_lower.endswith(ext) for ext in _BLOCKED_EXTENSIONS)
+    suffix = PurePosixPath(parsed.path).suffix.lower()
+    return suffix not in _BLOCKED_EXTENSIONS
 
 
 def normalize_url(url: str) -> str:
     """Normalize URL for deduplication.
 
-    Lowercases host, strips www/fragment/trailing slash,
-    and normalizes scheme to https (same resource, different transport).
+    Lowercases host, strips www/fragment/trailing slash/query string/
+    credentials, and normalizes scheme to https (same resource, different
+    transport). Query strings are stripped because the same canonical
+    page is often reached with different tracking/session parameters.
     """
     parsed = urlparse(url)
-    netloc = parsed.netloc.lower().removeprefix("www.")
+    host = normalize_domain(url)
     return parsed._replace(
         scheme="https",
-        netloc=netloc,
+        netloc=host,
+        query="",
         fragment="",
         path=parsed.path.rstrip("/") or "/",
     ).geturl()

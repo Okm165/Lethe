@@ -16,9 +16,10 @@ import re
 from typing import TYPE_CHECKING, Final
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
     from collections.abc import Set as AbstractSet
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from lethe.din.operations import (
     CallOp,
@@ -40,14 +41,18 @@ from lethe.din.schema import (
     Compose,
     Continue,
     CreateTask,
+    JsonDict,
     LLMResponseSchema,
     MarkDeadEnd,
     Operation,
     UpdateTask,
+    parse_json_object,
 )
 from lethe.graph.schema import GraphSnapshot, ShortId
 
 log = logging.getLogger(__name__)
+
+_op_adapter: TypeAdapter[Operation] = TypeAdapter(Operation)
 
 _INVALID_ESCAPE_RE: Final = re.compile(r'\\(?!["\\/bfnrtu])')
 
@@ -62,16 +67,26 @@ _NUMERIC_CONSTRAINT_RE: Final = re.compile(
 )
 
 
-def _qualitative_error(err: object) -> str:
+def _op_task_ref(op: DINOperation) -> str | None:
+    """Return the primary task short-ID reference for an op, or None."""
+    if isinstance(op, (EvidenceOp, CallOp, DeadEndOp)):
+        return str(op.task_short_id)
+    if isinstance(op, UpdateOp):
+        return str(op.short_id)
+    if isinstance(op, ComposeOp):
+        return str(op.parent_short_id)
+    return None
+
+
+def _qualitative_error(err: Mapping[str, object]) -> str:
     """Convert Pydantic validation error to qualitative text.
 
     Strips numeric thresholds ("at least 1 character") into
     qualitative descriptions ("must not be empty") to maintain
     two-world separation.
     """
-    e = err if isinstance(err, dict) else {}
-    msg = str(e.get("msg", ""))
-    err_type = str(e.get("type", ""))
+    msg = str(err.get("msg", ""))
+    err_type = str(err.get("type", ""))
     if "too_short" in err_type or "string_too_short" in err_type:
         return "must not be empty"
     if "missing" in err_type:
@@ -119,12 +134,30 @@ def _to_op(
         if diag:
             diagnostics.append(diag)
             return None
+        if not item.id.startswith("t-"):
+            diagnostics.append(
+                DINDiagnostic(
+                    raw_text=item.id,
+                    error_type=DiagnosticType.VALIDATION,
+                    suggestion=f"UpdateTask requires a task ID (t-xxxx), got '{item.id}'",
+                )
+            )
+            return None
         return UpdateOp(
             short_id=ShortId(item.id),
             result_summary=item.result,
             embed_text=item.embed_text,
         )
     if isinstance(item, CreateTask):
+        if not item.id.startswith("t-"):
+            diagnostics.append(
+                DINDiagnostic(
+                    raw_text=item.id,
+                    error_type=DiagnosticType.VALIDATION,
+                    suggestion=f"CreateTask requires a task ID (t-xxxx), got '{item.id}'",
+                )
+            )
+            return None
         valid_deps: list[ShortId] = []
         has_bad_dep = False
         for dep_id in item.depends:
@@ -162,7 +195,7 @@ def _to_op(
         return CallOp(
             task_short_id=ShortId(item.task_id),
             tool_name=item.tool,
-            params_json=json.dumps(item.params),
+            params_json=json.dumps(item.params, sort_keys=True),
         )
     if isinstance(item, Compose):
         diag = _validate_ref(item.parent_id, snapshot, pending_ids)
@@ -186,16 +219,36 @@ def _to_op(
         )
     if isinstance(item, Continue):
         return ContinueOp(note=item.note)
+    non_evidence = [eid for eid in item.evidence_ids if not eid.startswith("e-")]
+    if non_evidence:
+        diagnostics.append(
+            DINDiagnostic(
+                raw_text=", ".join(non_evidence),
+                error_type=DiagnosticType.UNKNOWN_REF,
+                suggestion="Synthesize requires evidence IDs (e-xxxx), not task IDs",
+            )
+        )
+        return None
     ref_diags = [_validate_ref(eid, snapshot, pending_ids) for eid in item.evidence_ids]
     bad = [d for d in ref_diags if d is not None]
     if bad:
         diagnostics.extend(bad)
         return None
-    return SynthesizeOp(
-        evidence_short_ids=tuple(ShortId(eid) for eid in item.evidence_ids),
-        summary=item.summary,
-        embed_text=item.embed_text,
-    )
+    try:
+        return SynthesizeOp(
+            evidence_short_ids=tuple(ShortId(eid) for eid in item.evidence_ids),
+            summary=item.summary,
+            embed_text=item.embed_text,
+        )
+    except ValueError as exc:
+        diagnostics.append(
+            DINDiagnostic(
+                raw_text=", ".join(item.evidence_ids),
+                error_type=DiagnosticType.VALIDATION,
+                suggestion=str(exc),
+            )
+        )
+        return None
 
 
 def parse(raw_text: str, snapshot: GraphSnapshot) -> ParseResult:
@@ -208,7 +261,9 @@ def parse(raw_text: str, snapshot: GraphSnapshot) -> ParseResult:
     """
     extracted = raw_text.strip()
     if extracted.startswith("```"):
-        extracted = extracted.split("\n", 1)[1].rsplit("```", 1)[0].strip()
+        inner = extracted.split("\n", 1)
+        if len(inner) > 1:
+            extracted = inner[1].rsplit("```", 1)[0].strip()
     if not extracted or not extracted.startswith("{"):
         return ParseResult(
             operations=(),
@@ -222,11 +277,11 @@ def parse(raw_text: str, snapshot: GraphSnapshot) -> ParseResult:
         )
 
     try:
-        data = json.loads(extracted)
+        data: JsonDict | None = parse_json_object(extracted)
     except json.JSONDecodeError:
         fixed = _fix_invalid_escapes(extracted)
         try:
-            data = json.loads(fixed)
+            data = parse_json_object(fixed)
             log.debug("JSON_PARSE: recovered from invalid escapes")
         except json.JSONDecodeError:
             return ParseResult(
@@ -242,33 +297,71 @@ def parse(raw_text: str, snapshot: GraphSnapshot) -> ParseResult:
                 ),
             )
 
-    try:
-        response = LLMResponseSchema.model_validate(data)
-    except ValidationError as exc:
-        error_lines = ["Validation errors:"]
-        for err in exc.errors():
-            loc = " -> ".join(str(seg) for seg in err["loc"])
-            error_lines.append(f"  {loc}: {_qualitative_error(err)}")
-        return ParseResult(
-            operations=(),
-            diagnostics=(
-                DINDiagnostic(
-                    raw_text=extracted or "(empty)",
-                    error_type=DiagnosticType.VALIDATION,
-                    suggestion="\n".join(error_lines),
+    raw = data.get("operations") if data is not None else None
+    raw_ops_list: list[object] | None = list(raw) if isinstance(raw, list) else None
+    schema_diagnostics: list[DINDiagnostic] = []
+    if not raw_ops_list:
+        try:
+            response = LLMResponseSchema.model_validate(data)
+        except ValidationError as exc:
+            error_lines = ["Validation errors:"]
+            for err in exc.errors():
+                loc = " -> ".join(str(seg) for seg in err["loc"])
+                error_lines.append(f"  {loc}: {_qualitative_error(err)}")
+            return ParseResult(
+                operations=(),
+                diagnostics=(
+                    DINDiagnostic(
+                        raw_text=extracted or "(empty)",
+                        error_type=DiagnosticType.VALIDATION,
+                        suggestion="\n".join(error_lines),
+                    ),
                 ),
-            ),
-        )
+            )
+        validated_ops: list[Operation] = list(response.operations)
+    else:
+        validated_ops = []
+        for idx, raw_op in enumerate(raw_ops_list):
+            try:
+                validated_ops.append(_op_adapter.validate_python(raw_op))
+            except ValidationError as exc:
+                error_lines = [f"Operation {idx}:"]
+                for err in exc.errors():
+                    loc = " -> ".join(str(seg) for seg in err["loc"])
+                    error_lines.append(f"  {loc}: {_qualitative_error(err)}")
+                snippet = (
+                    json.dumps(raw_op)[:200] if isinstance(raw_op, dict) else str(raw_op)[:200]
+                )
+                schema_diagnostics.append(
+                    DINDiagnostic(
+                        raw_text=snippet,
+                        error_type=DiagnosticType.VALIDATION,
+                        suggestion="\n".join(error_lines),
+                    )
+                )
+        if not validated_ops:
+            return ParseResult(operations=(), diagnostics=tuple(schema_diagnostics))
+        if schema_diagnostics:
+            log.warning(
+                "PARSE_PARTIAL: %d/%d ops valid, %d rejected",
+                len(validated_ops),
+                len(raw_ops_list),
+                len(schema_diagnostics),
+            )
 
     ops: list[DINOperation] = []
     ref_diagnostics: list[DINDiagnostic] = []
     pending_ids: set[ShortId] = set()
-    for item in response.operations:
+    for item in validated_ops:
+        if isinstance(item, CreateTask):
+            pending_ids.add(ShortId(item.id))
+    seen_creates: set[ShortId] = set()
+    for item in validated_ops:
         op = _to_op(item, snapshot, ref_diagnostics, pending_ids)
         if op is not None:
             if isinstance(op, CreateOp):
                 sid = op.short_id
-                if sid in pending_ids or sid in snapshot.short_id_map:
+                if sid in seen_creates or sid in snapshot.short_id_map:
                     ref_diagnostics.append(
                         DINDiagnostic(
                             raw_text=str(sid),
@@ -278,16 +371,35 @@ def parse(raw_text: str, snapshot: GraphSnapshot) -> ParseResult:
                         )
                     )
                     continue
-                pending_ids.add(sid)
+                seen_creates.add(sid)
             ops.append(op)
+        elif isinstance(item, CreateTask):
+            pending_ids.discard(ShortId(item.id))
+    valid_ids = frozenset(snapshot.short_id_map) | seen_creates
+    filtered: list[DINOperation] = []
+    for op in ops:
+        ref = _op_task_ref(op)
+        if ref is not None and ShortId(ref) not in valid_ids:
+            ref_diagnostics.append(
+                DINDiagnostic(
+                    raw_text=ref,
+                    error_type=DiagnosticType.UNKNOWN_REF,
+                    suggestion=f"ID '{ref}' references a create that failed validation",
+                )
+            )
+            continue
+        filtered.append(op)
+    ops = filtered
+
+    all_diagnostics = [*schema_diagnostics, *ref_diagnostics]
 
     log.debug(
-        "JSON_PARSE: ops=%d ref_errors=%d types=%s",
+        "JSON_PARSE: ops=%d diag=%d types=%s",
         len(ops),
-        len(ref_diagnostics),
+        len(all_diagnostics),
         [type(o).__name__ for o in ops],
     )
-    return ParseResult(operations=tuple(ops), diagnostics=tuple(ref_diagnostics))
+    return ParseResult(operations=tuple(ops), diagnostics=tuple(all_diagnostics))
 
 
 def format_errors_for_retry(

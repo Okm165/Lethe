@@ -1,16 +1,19 @@
-# GPU VRAM budget (single AMD GPU, all services share device 0):
+# All GPU inference models run on 2-node K3s cluster (2× RX 7900 XTX 24 GB):
 #
-#   Model                                    Weights    KV cache   Total
-#   ─────────────────────────────────────────────────────────────────────
-#   Qwen3.6-27B-UD-Q4_K_XL  (LLM)           ~16.0 GB   ~1.0 GB   ~17.0 GB
-#   Qwen3-Embedding-4B-Q4_K_M (embed)         ~2.5 GB   ~0.1 GB    ~2.6 GB
-#   DeBERTa-v3-large-mnli (NLI, FP16)         ~0.8 GB   ~0.1 GB    ~0.9 GB
-#   ─────────────────────────────────────────────────────────────────────
-#   Total                                                          ~20.5 GB
+#   K8s GPU services (llama.cpp RPC distributed across both nodes):
+#     Qwen3.6-27B Q8_0 (28.6 GB) via RPC   → NodePort :30080 (131K ctx, Q8 KV, flash-attn)
+#     Qwen3-Embedding-0.6B Q8_0 ×2        → NodePort :30090 (--parallel 8, --flash-attn, ~0.65 GB/GPU)
+#     DeBERTa NLI int8 ×2                 → NodePort :30070 (1 per GPU node, ~0.6 GB)
 #
-#   Fits within 24 GB (RX 7900 XTX) with ~3.5 GB headroom for
-#   batch buffers, fragmentation, and ROCm runtime overhead.
-#   Whisper runs CPU-only (no VRAM).
+#   K8s CPU services (any node, 2 replicas each):
+#     Speaches STT (faster-whisper-large-v3) → :9095
+#     Kokoro TTS (Kokoro-82M)                → :8880
+#     Open WebUI (chat frontend)             → :30088
+#
+#   VRAM per node: LLM ~17.41 + KV ~2.05 + Embed 0.65 + NLI 0.6 + OS 1.5 + scratch 0.5 ≈ 22.71/24 GB
+#
+#   This compose file runs ONLY local-only services:
+#     Neo4j, SearXNG, CloakBrowser pool (×3), Tor pool (×3), Lethe app.
 
 x-logging: &default-logging
   driver: json-file
@@ -18,39 +21,44 @@ x-logging: &default-logging
     max-size: "10m"
     max-file: "3"
 
-services:
-  proxy-pool:
-    build:
-      context: ./config/proxy-pool
-    cap_drop:
-      - ALL
-    read_only: true
-    tmpfs:
-      - /tmp:rw,noexec,nosuid,size=16m
-    volumes:
-      - proxy-data:/var/lib/tor
-    security_opt:
-      - no-new-privileges:true
-    networks:
-      - proxy-net
-      - egress-net
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "curl", "-sf", "--socks5-hostname", "127.0.0.1:9050", "https://check.torproject.org/api/ip"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
-      start_period: 45s
-    logging: *default-logging
+x-tor: &tor-base
+  build: ./config/proxy-pool
+  networks:
+    - egress-net
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD-SHELL", "curl -sf --socks5 127.0.0.1:9050 https://check.torproject.org/api/ip || exit 1"]
+    interval: 30s
+    timeout: 15s
+    retries: 5
+    start_period: 30s
+  logging: *default-logging
 
+x-cloak: &cloak-base
+  image: cloakhq/cloakbrowser
+  mem_limit: 4g
+  sysctls:
+    net.ipv6.conf.all.disable_ipv6: "1"
+  networks:
+    - egress-net
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD", "curl", "-f", "http://localhost:9222/json/version"]
+    interval: 30s
+    timeout: 5s
+    retries: 3
+    start_period: 10s
+  logging: *default-logging
+
+services:
   neo4j:
     image: neo4j:5.26.26-community
     ports:
       - "7474:7474"
       - "7687:7687"
     environment:
-      NEO4J_AUTH: neo4j/lethe-dev
-      NEO4J_PLUGINS: '["graph-data-science"]'
+      NEO4J_AUTH: ${NEO4J_AUTH}
+      NEO4J_PLUGINS: ${NEO4J_PLUGINS}
     volumes:
       - neo4j_data:/data
     networks:
@@ -84,252 +92,60 @@ services:
       start_period: 20s
     logging: *default-logging
 
-  # --- llama.cpp LLM server (ROCm GPU, port 8080) ---
-  llama-cpp:
-    image: ghcr.io/ggml-org/llama.cpp@sha256:6f2098680432e295a7c9ea733fead149657df56d3e1084eb34aa2a3065deab49  # b9354
-    ports:
-      - "8080:8080"
-    devices:
-      - /dev/kfd:/dev/kfd
-      - /dev/dri:/dev/dri
-    group_add:
-      - video
-      - render
-    cap_add:
-      - SYS_PTRACE
-    security_opt:
-      - seccomp=unconfined
-    ipc: host
-    shm_size: 16gb
-    volumes:
-      - ./.models:/models:ro
-    environment:
-      HSA_OVERRIDE_GFX_VERSION: ${HSA_OVERRIDE_GFX_VERSION:-11.0.0}
-      HIP_VISIBLE_DEVICES: "0"
-      ROCR_VISIBLE_DEVICES: "0"
-    networks:
-      - internal-net
-    command:
-      - --model
-      - /models/${LLM_MODEL:-Qwen3.6-27B-UD-Q4_K_XL}.gguf
-      - --port
-      - "8080"
-      - --jinja
-      - --reasoning-format
-      - deepseek
-      - --flash-attn
-      - "on"
-      - -ngl
-      - all
-      - --main-gpu
-      - "0"
-      - --ctx-size
-      - "32768"
-      - --parallel
-      - "1"
-      - --kv-unified
-      - --cache-type-k
-      - q4_0
-      - --cache-type-v
-      - q4_0
-      - --cache-ram
-      - "1024"
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://localhost:8080/health || exit 1"]
-      interval: 15s
-      timeout: 10s
-      retries: 20
-      start_period: 120s
-    logging: *default-logging
+  # ─── Tor Pool (3 instances, independent circuit pools) ─────────
+  tor-1:
+    <<: *tor-base
+  tor-2:
+    <<: *tor-base
+  tor-3:
+    <<: *tor-base
 
-  # --- llama.cpp Embedding server (ROCm GPU, port 8090) ---
-  llama-cpp-embed:
-    image: ghcr.io/ggml-org/llama.cpp@sha256:6f2098680432e295a7c9ea733fead149657df56d3e1084eb34aa2a3065deab49  # b9354
-    ports:
-      - "8090:8090"
-    devices:
-      - /dev/kfd:/dev/kfd
-      - /dev/dri:/dev/dri
-    group_add:
-      - video
-      - render
-    cap_add:
-      - SYS_PTRACE
-    security_opt:
-      - seccomp=unconfined
-    ipc: host
-    volumes:
-      - ./.models:/models:ro
-    environment:
-      HSA_OVERRIDE_GFX_VERSION: ${HSA_OVERRIDE_GFX_VERSION:-11.0.0}
-      HIP_VISIBLE_DEVICES: "0"
-      ROCR_VISIBLE_DEVICES: "0"
-    networks:
-      - internal-net
-    command:
-      - --model
-      - /models/${EMBEDDING_MODEL:-Qwen3-Embedding-4B-Q4_K_M}.gguf
-      - --port
-      - "8090"
-      - --embedding
-      - --pooling
-      - last
-      - -ngl
-      - all
-      - --main-gpu
-      - "0"
-      - --ctx-size
-      - "2048"
-      - --parallel
-      - "4"
-      - --batch-size
-      - "2048"
-      - --ubatch-size
-      - "512"
-      - --flash-attn
-      - "on"
-      - --kv-unified
-      - --cache-type-k
-      - q4_0
-      - --cache-type-v
-      - q4_0
-      - --cache-ram
-      - "0"
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://localhost:8090/health || exit 1"]
-      interval: 15s
-      timeout: 10s
-      retries: 20
-      start_period: 60s
-    logging: *default-logging
-
-  cloakbrowser:
-    image: cloakhq/cloakbrowser
+  # ─── CloakBrowser Pool (3 instances, direct connection) ──────
+  # CloakBrowser provides its own fingerprint stealth.  Tor exit nodes
+  # are widely blocklisted and yield 0% fetch success, so we go direct.
+  # SearXNG still routes search queries through Tor for IP rotation.
+  cloak-1:
+    <<: *cloak-base
     command: >-
       cloakserve
-      --proxy-server=socks5://proxy-pool:9050
-      --host-resolver-rules="MAP * ~NOTFOUND , EXCLUDE proxy-pool"
-      --force-webrtc-ip-handling-policy
-      --webrtc-ip-handling-policy=disable_non_proxied_udp
       --disable-quic
-      --disable-features=DnsOverHttps
     ports:
       - "127.0.0.1:9222:9222"
-    mem_limit: 8g
-    sysctls:
-      net.ipv6.conf.all.disable_ipv6: "1"
-    networks:
-      - proxy-net
-    depends_on:
-      proxy-pool:
-        condition: service_healthy
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9222/json/version"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
-    logging: *default-logging
 
-  whisper:
-    build:
-      context: ./config/whisper
+  cloak-2:
+    <<: *cloak-base
+    command: >-
+      cloakserve
+      --disable-quic
     ports:
-      - "127.0.0.1:9095:9095"
-    volumes:
-      - ./.models:/models:ro
-    networks:
-      - internal-net
-    command:
-      - --model
-      - /models/${WHISPER_MODEL:-ggml-large-v3-turbo-q5_0}.bin
-      - --host
-      - "0.0.0.0"
-      - --port
-      - "9095"
-      - --convert
-      - --translate
-      - --language
-      - auto
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://localhost:9095/ || exit 1"]
-      interval: 30s
-      timeout: 10s
-      retries: 10
-      start_period: 60s
-    logging: *default-logging
+      - "127.0.0.1:9223:9222"
 
-  # --- DeBERTa NLI server (ROCm GPU, port 8070) ---
-  nli:
-    build:
-      context: ./config/nli
+  cloak-3:
+    <<: *cloak-base
+    command: >-
+      cloakserve
+      --disable-quic
     ports:
-      - "127.0.0.1:8070:8070"
-    devices:
-      - /dev/kfd:/dev/kfd
-      - /dev/dri:/dev/dri
-    group_add:
-      - video
-      - render
-    security_opt:
-      - seccomp=unconfined
-    ipc: host
-    environment:
-      HSA_OVERRIDE_GFX_VERSION: ${HSA_OVERRIDE_GFX_VERSION:-11.0.0}
-      HIP_VISIBLE_DEVICES: "0"
-      ROCR_VISIBLE_DEVICES: "0"
-      NLI_DEVICE: cuda
-    networks:
-      - internal-net
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD-SHELL", "curl -sf http://localhost:8070/health || exit 1"]
-      interval: 15s
-      timeout: 10s
-      retries: 15
-      start_period: 90s
-    logging: *default-logging
+      - "127.0.0.1:9224:9222"
 
   lethe:
     build: .
     ports:
       - "8000:8000"
-    environment:
-      LETHE_NEO4J_URI: bolt://neo4j:7687
-      LETHE_LLM_URL: http://llama-cpp:8080
-      LETHE_EMBED_URL: http://llama-cpp-embed:8090
-      LETHE_SEARXNG_URL: http://searxng:8080
-      LETHE_CLOAKBROWSER_CDP: ws://cloakbrowser:9222
-      LETHE_STT_URL: http://whisper:9095
-      LETHE_PROXY_URL: socks5h://proxy-pool:9050
-      LETHE_NLI_URL: http://nli:8070
-      LETHE_LOG_LEVEL: DEBUG
-      LETHE_WALL_CLOCK_TIMEOUT_S: "7200"
-      LETHE_BUDGET_ITERATIONS: "200"
+    env_file: .env
     networks:
       - egress-net
-      - proxy-net
       - internal-net
     depends_on:
       neo4j:
         condition: service_healthy
-      llama-cpp:
-        condition: service_healthy
-      llama-cpp-embed:
-        condition: service_healthy
       searxng:
         condition: service_healthy
-      cloakbrowser:
+      cloak-1:
         condition: service_healthy
-      proxy-pool:
+      cloak-2:
         condition: service_healthy
-      whisper:
-        condition: service_healthy
-      nli:
+      cloak-3:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:
@@ -342,11 +158,11 @@ services:
 
 volumes:
   neo4j_data:
-  proxy-data:
 
 networks:
   egress-net:
-  proxy-net:
-    internal: true
+    driver_opts:
+      com.docker.network.bridge.name: br-lethe-egress
   internal-net:
-    internal: true
+    driver_opts:
+      com.docker.network.bridge.name: br-lethe-int

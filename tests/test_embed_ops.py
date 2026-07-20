@@ -23,7 +23,7 @@ from lethe.embed.spectral import (
     convergence_score,
     warp_toward_goal,
 )
-from lethe.embed.static_ops import cosine_similarity as goal_alignment
+from lethe.embed.static_ops import cosine_similarity, goal_alignment
 
 
 def _sphere_log(base: np.ndarray, target: np.ndarray) -> np.ndarray:
@@ -49,7 +49,17 @@ class TestVectorOperations:
 
     def test_goal_alignment_anti(self) -> None:
         v = _unit_vec(4)
-        assert goal_alignment(v, -v) == pytest.approx(-1.0, abs=1e-5)
+        assert cosine_similarity(v, -v) == pytest.approx(-1.0, abs=1e-5)
+        assert goal_alignment(v, -v) == pytest.approx(0.0, abs=1e-5)
+
+    def test_goal_alignment_parallel(self) -> None:
+        v = _unit_vec(4)
+        assert goal_alignment(v, v) == pytest.approx(1.0, abs=1e-5)
+
+    def test_goal_alignment_orthogonal(self) -> None:
+        a = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+        b = np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float32)
+        assert goal_alignment(a, b) == pytest.approx(0.5, abs=1e-5)
 
     def test_novelty_spectrum(self) -> None:
         v = _unit_vec(4)
@@ -231,7 +241,13 @@ class TestGAScaleConsistency:
     """Task GA and evidence GA use the same affine [−1,1]→[0,1] map."""
 
     def test_identical_vectors_produce_same_ga(self) -> None:
-        """When task and evidence are the same vector, their GA must match."""
+        """When task and evidence are the same vector, their GA must match.
+
+        Final GA = ga_conf × ga_peak where ga_conf = 1 - exp(-n_ev).
+        With 1 evidence node, ga_conf ≈ 0.632.
+        """
+        import math
+
         dim = 8
         v = _unit_vec(dim, 0)
         goal = _unit_vec(dim, 1)
@@ -246,7 +262,9 @@ class TestGAScaleConsistency:
         sig = compute_iteration_signals(inp, INITIAL_SIGNALS)
         raw_cos = float(np.dot(v, goal) / (np.linalg.norm(v) * np.linalg.norm(goal)))
         affine_ga = 0.5 * (1.0 + raw_cos)
-        assert sig.goal_alignment == pytest.approx(affine_ga, abs=0.15)
+        ga_conf = 1.0 - math.exp(-1.0)
+        expected_ga = ga_conf * affine_ga
+        assert sig.goal_alignment == pytest.approx(expected_ga, abs=0.05)
 
     def test_anti_aligned_task_maps_to_low_ga(self) -> None:
         """Anti-aligned task should map to ~0 via affine, not negative."""

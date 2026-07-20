@@ -51,17 +51,23 @@ def novelty(
     """
     if existing_embs.shape[0] == 0 or new_emb.shape[0] == 0:
         return 1.0
+    if not np.all(np.isfinite(new_emb)):
+        return 1.0
     if float(np.linalg.norm(new_emb)) < 1e-8:
         return 1.0
+    if existing_embs.ndim == 2:
+        finite_mask = np.all(np.isfinite(existing_embs), axis=1)
+        if not np.all(finite_mask):
+            existing_embs = existing_embs[finite_mask]
+            if existing_embs.shape[0] == 0:
+                return 1.0
     if existing_embs.ndim == 2 and new_emb.shape[0] != existing_embs.shape[1]:
-        log.error(
-            "NOVELTY_DIM_MISMATCH: new_emb(%s) vs existing(%s)",
+        log.warning(
+            "NOVELTY_DIM_MISMATCH: new_emb(%s) vs existing(%s) — returning 0.0 (neutral)",
             new_emb.shape,
             existing_embs.shape,
         )
-        raise ValueError(
-            f"Dimension mismatch: new_emb {new_emb.shape} vs existing {existing_embs.shape}"
-        )
+        return 0.0
 
     n = existing_embs.shape[0]
     shift = (1.0 - math.exp(-n / _CENTERING_FADE_SCALE)) * np.mean(existing_embs, axis=0)
@@ -112,13 +118,29 @@ def goal_projected_gap(
 ) -> tuple[np.ndarray, float]:
     """Continuous spectral gap: direction of least-covered goal dimensions.
 
-    gap = goal − reconstruct(goal). Points toward unexplored subspace.
-    Degenerate SVD → reconstruct returns zeros → gap = goal itself.
+    Uses singular-value-weighted projection so that directions with low
+    evidence representation (small σᵢ) are only partially subtracted from
+    the goal. The residual points toward under-explored subspaces even
+    when the SVD basis spans the full ambient space (rank = D).
+
+    Without weighting, full-rank SVD gives gap=0 trivially — the evidence
+    basis perfectly reconstructs the goal even if some directions have
+    negligible variance (1-2 evidence nodes in that direction).
+
     Returns (unit_gap_direction, unexplored_fraction ∈ [0, 1]).
     """
-    weighted_proj = shared_svd.reconstruct(goal_emb)
-    gap = goal_emb - weighted_proj
-    gap_norm = float(np.linalg.norm(gap))
-    goal_norm = float(np.linalg.norm(goal_emb))
-    unexplored = gap_norm / (goal_norm + 1e-8)
-    return unit_vector(gap.astype(np.float32)), clamp01(unexplored)
+    if goal_emb.ndim == 0 or goal_emb.shape[0] == 0:
+        return goal_emb.astype(np.float32), 1.0
+    if not np.all(np.isfinite(goal_emb)):
+        return unit_vector(goal_emb.astype(np.float32)), 1.0
+    rank = shared_svd.s.shape[0]
+    if rank == 0 or shared_svd.vt.shape[1] != goal_emb.shape[0]:
+        return unit_vector(goal_emb.astype(np.float32)), 1.0
+    goal_2d = goal_emb.reshape(1, -1)
+    cov = float(shared_svd.coverage(goal_2d)[0])
+    s_weights = (shared_svd.s / float(shared_svd.s[0])) ** 2
+    components = shared_svd.vt @ goal_emb
+    weighted_components = components * s_weights
+    proj = shared_svd.vt.T @ weighted_components
+    gap = goal_emb - proj
+    return unit_vector(gap.astype(np.float32)), clamp01(1.0 - cov)

@@ -21,7 +21,7 @@ Evidence quality signal derived from GA via monotone affine map: `floor + clamp0
 _Avoid_: weight, score (ambiguous with PageRank score)
 
 **NLI Kernel**:
-Transition weight for SIMILAR_TO edges in PPR: `κ = c·h + (1-c)·sim·(1-contra)` where `h = support·(1-contra)`. Contradiction penalizes both the NLI term and the cosine fallback. Always active — DeBERTa NLI runs as a mandatory GPU sidecar.
+Transition weight for SIMILAR_TO edges in PPR: `κ = c·h + (1-c)·sim·(1-contra)` where `h = support·(1-contra)`. Contradiction penalizes both the NLI term and the cosine fallback. Always active — DeBERTa NLI runs as a mandatory sidecar on GPU with int8 quantization (~0.4 GiB VRAM).
 _Avoid_: NLI score (too vague — the kernel is the specific formula applied at PPR transitions)
 
 **Budget Pressure**:
@@ -63,7 +63,7 @@ _Avoid_: PageRank (the personalization is load-bearing)
 > **Domain expert:** "No — pressure shifts the GA/PR scoring blend algebraically. The LLM never sees pressure. DIN-Read carries only text."
 
 > **Dev:** "Can NLI be disabled?"
-> **Domain expert:** "No — it's a mandatory sidecar. DeBERTa-v3-large uses ~0.8 GB VRAM, fits alongside the LLM and embedding model."
+> **Domain expert:** "No — it's a mandatory sidecar. On a 24 GB GPU shared with LLM + embedding, DeBERTa runs on CPU in FP16 (~20ms/pair). With dedicated VRAM it can use GPU (~0.8 GB)."
 
 ## Flagged ambiguities
 

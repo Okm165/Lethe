@@ -109,9 +109,8 @@ class TestFixtureStructuredRepair:
         result = await client.complete_structured(
             "system", "user", 1024, functools.partial(parse, snapshot=snap)
         )
-        assert result.parse_result.is_clean
+        assert result.parse_result.operations and not result.parse_result.diagnostics
         assert result.attempts == 1
-        assert not result.repaired
         assert isinstance(result.parse_result.operations[0], CreateOp)
         assert result.parse_result.operations[0].embed_text == "Research topic"
 

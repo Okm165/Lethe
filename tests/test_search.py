@@ -84,6 +84,7 @@ class TestConvergenceStep:
             n_pages=1,
             n_attempted=1,
             n_failed=0,
+            n_skipped=0,
             elapsed_s=1.0,
             time_budget_s=1e18,
             session_pressure=0.0,
@@ -107,6 +108,7 @@ class TestConvergenceStep:
                 n_pages=i + 1,
                 n_attempted=i + 1,
                 n_failed=0,
+                n_skipped=0,
                 elapsed_s=950.0,
                 time_budget_s=1000.0,
                 session_pressure=0.0,
@@ -114,7 +116,7 @@ class TestConvergenceStep:
             )
             if reason is not None:
                 break
-        assert reason == "pressure"
+        assert reason is not None and reason.value == "pressure"
 
     def test_converges_on_exhausted_high_coverage(self) -> None:
         """Redundant pages at high coverage converge (not stall).
@@ -136,6 +138,7 @@ class TestConvergenceStep:
                 n_pages=i + 1,
                 n_attempted=i + 1,
                 n_failed=0,
+                n_skipped=0,
                 elapsed_s=1.0,
                 time_budget_s=1e18,
                 session_pressure=0.0,
@@ -143,7 +146,7 @@ class TestConvergenceStep:
             )
             if reason is not None:
                 break
-        assert reason == "converged"
+        assert reason is not None and reason.value == "converged"
 
     def test_converges_on_moderate_plateau(self) -> None:
         """Stable moderate plateau converges without page budget.
@@ -168,6 +171,7 @@ class TestConvergenceStep:
                 n_pages=i + 1,
                 n_attempted=i + 1,
                 n_failed=0,
+                n_skipped=0,
                 elapsed_s=1.0,
                 time_budget_s=1e18,
                 session_pressure=0.0,
@@ -176,7 +180,7 @@ class TestConvergenceStep:
             if reason is not None:
                 fired_at = i + 1
                 break
-        assert reason == "converged"
+        assert reason is not None and reason.value == "converged"
         assert fired_at is not None and fired_at < 120
 
     def test_low_coverage_does_not_converge(self) -> None:
@@ -199,6 +203,7 @@ class TestConvergenceStep:
                 n_pages=i + 1,
                 n_attempted=i + 1,
                 n_failed=0,
+                n_skipped=0,
                 elapsed_s=1.0,
                 time_budget_s=1e18,
                 session_pressure=0.0,

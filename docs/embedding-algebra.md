@@ -9,7 +9,7 @@ description: >-
 
 The embedding algebra is Lethe's quantitative control plane. It replaces prompt-engineering-based control (telling the LLM "you have 5 iterations left") with vector-space computations that the LLM never observes. All numeric decisions --- which task to work on, how much thinking budget to allocate, when to terminate, how to compose context --- flow through this algebra.
 
-The system uses Qwen3-Embedding-4B producing 2560-dimensional vectors. These vectors support asymmetric prefixes: document embeddings (`embed_doc`) and query embeddings (`embed_query`) occupy related but distinct regions of the embedding space, which affects how similarity thresholds are calibrated.
+The system uses an instruction-tuned embedding model (default dimensionality 1024, configurable via `model_dimensions`). These vectors support asymmetric prefixes: document embeddings (`embed_doc`) and query embeddings (`embed_query`) occupy related but distinct regions of the embedding space, which affects how similarity thresholds are calibrated.
 
 ## Architectural Role
 
@@ -20,7 +20,7 @@ flowchart TB
     EMBED["embed/<br/>shared algebra"]
     AGENT["Agent loop<br/>loop/iterate.py"]
     RESEARCH["Research engine<br/>search/engine.py"]
-    AGENT_CFG["EmbedConfig<br/>convergence_weights<br/>stability_ema_alpha"]
+    AGENT_CFG["EmbedConfig +<br/>module constants<br/>(convergence_weights)"]
     SEARCH_CFG["SearchConfig<br/>convergence_weights"]
 
     EMBED --> AGENT
@@ -73,20 +73,20 @@ When evidence is insufficient (fewer items than the configured minimum), the alg
 
 Goal alignment measures how well the current state serves the user's original objective. It blends two sources:
 
-- **Task-level GA**: cosine similarity between the current task embedding and the goal query embedding, affine-mapped from \([-1,1]\) to \([0,1]\) via \(0.5(1 + \cos\theta)\) — same scale as evidence GA for consistent `smooth_max` comparison.
-- **Evidence-level GA**: per-evidence cosine similarities are affine-mapped from \([-1,1]\) to \([0,1]\) via \(0.5(1 + \cos\theta)\), then aggregated using top-k strength-weighted mean. The affine map ensures anti-aligned evidence contributes near-zero rather than introducing a hard kink at zero.
+- **Task-level GA**: cosine similarity between the current task embedding and the goal query embedding, affine-mapped from \([-1,1]\) to \([0,1]\) via \(0.5(1 + \cos\theta)\).
+- **Evidence-level GA**: per-evidence cosine similarities are affine-mapped from \([-1,1]\) to \([0,1]\) via \(0.5(1 + \cos\theta)\), then aggregated using attention-weighted mean (strength-weighted softmax over top evidence). The affine map ensures anti-aligned evidence contributes near-zero rather than introducing a hard kink at zero.
 
-The two are combined through a confidence-gated smooth maximum:
+The two are combined through a confidence ramp:
 
 \[
 \text{ga\_conf} = 1 - e^{-n_{\text{ev}}}
 \]
 
 \[
-\text{ga} = \text{task\_ga} + \text{ga\_conf} \cdot (\max_{\text{smooth}}(\text{task\_ga}, \text{ev\_ga}) - \text{task\_ga})
+\text{ga} = \text{ga\_conf} \cdot \text{ga\_peak}
 \]
 
-This ramp ensures that with zero evidence, GA equals the task-level prediction. As evidence accumulates, the empirical GA smoothly dominates. The confidence function \(1 - e^{-n}\) reaches 0.63 with one evidence item and 0.95 with three.
+where \(\text{ga\_peak}\) is the attention-weighted evidence GA when evidence exists, or the task-level GA otherwise. The confidence function \(1 - e^{-n}\) reaches 0.63 with one evidence item and 0.95 with three. With zero evidence, \(\text{ga\_conf} = 0\), so the signal correctly reports zero alignment (no data yet).
 
 ### Stage 3: Temporal Tracking
 
@@ -156,17 +156,7 @@ This curve has \(c(0) = 0\) and \(c(1) = 1\), with steepness controlled by \(\al
 
 ### clamp01
 
-Smooth differentiable projection to \([0, 1]\) via double softplus:
-
-\[
-\text{clamp}_{01}(x) = \frac{\text{softplus}(\beta x)}{\beta} - \frac{\text{softplus}(\beta (x - 1))}{\beta}
-\]
-
-with \(\beta = 100\), making it nearly indistinguishable from hard clamp while maintaining gradient flow everywhere. Interior distortion is less than 0.7% for \(x \in [0.01, 0.99]\).
-
-### smooth_min / smooth_max
-
-Differentiable approximations using the identity \(\text{max}(a,b) = \frac{a+b+\sqrt{(a-b)^2+\varepsilon}}{2}\), with \(\varepsilon = 0.001\). The smooth_min variant subtracts instead of adding the square root term. Max error vs. hard min/max is bounded by \(\sqrt{\varepsilon}/2 \approx 0.016\).
+Hard projection to \([0, 1]\): \(\text{clamp}_{01}(x) = \max(0, \min(1, x))\). Used where gradient flow is not needed (signal post-processing, not loss computation). A vectorized variant `clamp01_vec` wraps `np.clip` for batch operations.
 
 ## Convergence Score
 
@@ -217,14 +207,13 @@ flowchart LR
 
 | Module | Category | Operations |
 |---|---|---|
-| `static_ops.py` | Pure vector | unit_vector, cosine_similarity, goal_alignment, prompt_quality |
-| `signals.py` | Signals + Temporal | compute_iteration_signals, EMATracker, SignalInputs |
+| `static_ops.py` | Pure vector | unit_vector, cosine_similarity, goal_alignment, normalize_cosine |
+| `signals.py` | Signals + Temporal | compute_iteration_signals, EMATracker, SignalInputs (composes all above) |
 | `batch_ops.py` | Set-level | novelty, batch_strengths, goal_projected_gap |
 | `spectral.py` | Spectral | SharedSVD, compute_evidence_svd, convergence_score, warp_toward_goal |
-| `smooth.py` | Primitives | soft_gate, budget_horizon, clamp01, smooth_max, softplus |
-| `signals.py` | Orchestrator | compute_iteration_signals (composes all above) |
+| `smooth.py` | Primitives | soft_gate, soft_gate_vec, budget_horizon, clamp01, clamp01_vec, zeros_f32 |
 | `client.py` | I/O | HttpEmbedClient (llama.cpp HTTP) |
-| `embed_text.py` | I/O | LLM-assisted embedding projection |
+| `llm/embed_text.py` | I/O | LLM-assisted embedding projection (outside embed/ package) |
 
 ## Embedding Projection
 

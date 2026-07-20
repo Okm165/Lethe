@@ -1,22 +1,36 @@
+# ─── Python ──────────────────────────────────────────────────────────
 __pycache__/
-*.pyc
-*.pyo
+*.py[cod]
 *.egg-info/
 dist/
 build/
+
+# ─── Virtual environment ────────────────────────────────────────────
 .venv/
-*.gguf
-config/models/*.gguf
+
+# ─── Environment ────────────────────────────────────────────────────
 .env
+
+# ─── IDE ─────────────────────────────────────────────────────────────
+.cursor/
+.vscode/
+.idea/
+
+# ─── OS ──────────────────────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+
+# ─── Tooling caches ─────────────────────────────────────────────────
+.cache/
 .mypy_cache/
 .pyright/
-.ruff_cache/
 .pytest_cache/
-*.log
+.ruff_cache/
 
-
-# Docs build
+# ─── Docs build ─────────────────────────────────────────────────────
 site/
-.cache/
-.cursor/
-.models
+
+# ─── Project-specific ───────────────────────────────────────────────
+.models/
+*.gguf
+*.log

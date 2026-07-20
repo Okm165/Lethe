@@ -31,7 +31,6 @@ classDiagram
         +ndarray embedding
         +ndarray result_embedding
         +float created_at
-        +selection_score()
         +serialize_context()
     }
 
@@ -97,13 +96,13 @@ ready = {t ∈ Tasks | t.status = PENDING ∧ ∀d ∈ deps(t): d.status = DONE}
 Evidence nodes store discovered findings --- web page content, research results, synthesized conclusions. Each evidence node carries:
 
 - **Content** --- full text, never truncated
-- **Strength** --- goal-alignment-derived quality score, linearly mapped from GA
+- **Strength** --- quality score derived from goal-alignment (GA), refined by NLI corroboration from independent sources
 - **Embedding** --- 2560-dimensional vector from `embed_text` projection
 - **Source** --- description of where the evidence came from
 
 ### Semantic Memory
 
-`SIMILAR_TO` edges create a sparse semantic graph connecting nodes whose embeddings exceed a cosine similarity threshold (default 0.92). These edges are synchronized periodically by `sync_similar_edges`, which batch-computes pairwise similarities and creates/updates edges above threshold.
+`SIMILAR_TO` edges create a sparse semantic graph connecting nodes whose embeddings exceed a cosine similarity threshold (default 0.55, calibrated for Qwen3-Embedding asymmetric prefixes). These edges are synchronized each iteration via a four-phase pipeline: compute candidate pairs, classify via bidirectional DeBERTa NLI (support, contradiction, confidence, independence, equivalence), commit edges, and refine evidence strengths from NLI corroboration.
 
 This semantic graph serves the same role as a nearest-neighbor index in a vector database, but within the graph topology. [Personalized PageRank](context-composition.md#ppr-expansion) traverses `SIMILAR_TO` edges alongside structural edges, discovering semantically related content that is not structurally connected. This is a key design decision: rather than maintaining a separate vector store (as in typical RAG architectures), the semantic index lives in the same graph as the structural relationships, enabling a single random walk to traverse both.
 
@@ -113,12 +112,12 @@ Evidence enters the graph through a multi-stage ingestion pipeline. When the [re
 
 ```mermaid
 flowchart TB
-    TOOL["web_search tool call"]
-    RESEARCH["ResearchEngine"]
+    TOOL["web_search / fetch_url tool call"]
+    RESEARCH["ResearchEngine / BoundedCrawlProvider"]
     PAGES["Discovered pages"]
     CHUNK["chunk.py<br/>paragraph-group chunking"]
     EMBED["embed_doc()"]
-    GA["Goal alignment scoring<br/>soft_gate(GA, 0.40)"]
+    GA["Goal alignment scoring<br/>soft_gate(GA, ga_floor)"]
     DEDUP["Three-layer dedup<br/>URL + hash + cos ≥ 0.95"]
     STRENGTH["batch_strengths()<br/>linear GA → strength"]
     PERSIST["store.create_node()"]
@@ -165,10 +164,10 @@ The synchronization process:
 
 1. Group nodes by parent task
 2. Sample representative embeddings per group; compute inter-group centroid distances as a pre-filter
-3. For qualifying cross-parent pairs above threshold (default 0.92), create or update `SIMILAR_TO` edges with cosine similarity as a property
+3. For qualifying cross-parent pairs above threshold (default 0.55), create or update `SIMILAR_TO` edges with cosine similarity and 9 NLI-derived scores as properties
 4. Prune edges that have fallen below threshold
 
-This runs at two points: mid-iteration (after task selection, before context expansion) and at session finalization. The high threshold (0.92) keeps the semantic graph sparse.
+This runs at two points: mid-iteration (after task selection, before context expansion) and at session finalization. The threshold (0.55) is calibrated from live Qwen3-Embedding data — cross-group max similarities cluster at 0.46–0.61 with asymmetric doc prefixes.
 
 ## Node Immutability
 

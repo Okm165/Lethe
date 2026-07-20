@@ -12,21 +12,47 @@ provides no measurable retrieval benefit).
 from __future__ import annotations
 
 import re
+from typing import Final
 
 import numpy as np
 
 from lethe.embed.static_ops import unit_vector
 
+# ── Chunk geometry constants ──────────────────────────────────────────
+# Single source of truth for all chunk-size decisions across the system.
+# Used by: chunk_page (here), evidence_ingest, embed/client, search/engine.
+
+CHUNK_MIN_CHARS: Final[int] = 100
+"""Sections shorter than this are merged with their predecessor to avoid
+fragmented embedding vectors that carry little semantic signal."""
+
+CHUNK_MAX_CHARS: Final[int] = 500
+"""Maximum chars per chunk. Aligned with the embedding server context
+window: worst-case tokenization ~1.5 chars/token → 333 tokens, safely
+under Qwen3-Embedding's 2048-token ctx.  Increasing this improves context
+per chunk but degrades retrieval granularity."""
+
+MIN_EVIDENCE_CHARS: Final[int] = 60
+"""Hard floor: evidence shorter than this is discarded (boilerplate, nav
+fragments, captions). Shared across evidence_ingest and apply_ops."""
+
 _SPLIT_RE = re.compile(r"(?:^|\n)(?=#{1,4}\s)|\n{2,}")
 """Split on markdown headers or double-newlines (paragraph boundaries)."""
 
-_SENTENCE_END_RE = re.compile(r"[.!?]\s+")
+_SENTENCE_BOUNDARY_RE = re.compile(r"(?<=[.!?])\s+")
+"""Split at whitespace that follows sentence-ending punctuation.
+
+Uses a lookbehind so the delimiter (the punctuation) stays attached
+to the preceding sentence. Previous pattern ``[.!?]\\s+`` consumed
+the punctuation, stripping periods from chunk text."""
 
 
-def chunk_page(text: str, *, min_chars: int = 100, max_chars: int = 500) -> list[str]:
+def chunk_page(
+    text: str, *, min_chars: int = CHUNK_MIN_CHARS, max_chars: int = CHUNK_MAX_CHARS
+) -> list[str]:
     """Split markdown into fine-grained paragraph groups. No overlap.
 
-    Splits on headers (##, ###) and double-newlines. Merges only
+    Splits on headers (H1–H4) and double-newlines. Merges only
     very small sections with predecessor. Caps oversized sections
     at sentence boundaries. Small chunks produce more embedding vectors,
     enabling finer-grained vector-space retrieval.
@@ -61,7 +87,7 @@ def _split_oversized(text: str, max_chars: int) -> list[str]:
     """Split text exceeding max_chars at sentence boundaries, hard-cap remainder."""
     parts: list[str] = []
     current = ""
-    for sentence in _SENTENCE_END_RE.split(text):
+    for sentence in _SENTENCE_BOUNDARY_RE.split(text):
         candidate = (current + " " + sentence).strip() if current else sentence.strip()
         if len(candidate) > max_chars and current:
             parts.extend(_hard_cap(current, max_chars))
@@ -74,10 +100,21 @@ def _split_oversized(text: str, max_chars: int) -> list[str]:
 
 
 def _hard_cap(text: str, max_chars: int) -> list[str]:
-    """Hard split text that exceeds max_chars when no sentence boundary exists."""
+    """Split text at word boundaries when no sentence boundary exists."""
     if len(text) <= max_chars:
         return [text]
-    return [text[i : i + max_chars] for i in range(0, len(text), max_chars)]
+    parts: list[str] = []
+    start = 0
+    while start < len(text):
+        if start + max_chars >= len(text):
+            parts.append(text[start:])
+            break
+        cut = text.rfind(" ", start, start + max_chars)
+        if cut <= start:
+            cut = start + max_chars
+        parts.append(text[start:cut].rstrip())
+        start = cut + 1 if text[cut : cut + 1] == " " else cut
+    return parts
 
 
 def compose_page_embedding(chunk_embs: np.ndarray) -> np.ndarray:
@@ -91,7 +128,8 @@ def compose_page_embedding(chunk_embs: np.ndarray) -> np.ndarray:
     """
     n = chunk_embs.shape[0]
     if n == 0:
-        return np.array(np.zeros(chunk_embs.shape[1]), dtype=np.float32)
+        dim = int(chunk_embs.shape[1])
+        return np.zeros(dim, dtype=np.float32)
     clean = np.where(np.isfinite(chunk_embs), chunk_embs, 0.0).astype(np.float32)
     if n == 1:
         return unit_vector(clean[0])
