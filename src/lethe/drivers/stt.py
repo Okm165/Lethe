@@ -73,7 +73,8 @@ class STTClient:
                     data=data,
                 )
                 if resp.status_code == 503 and attempt == 0:
-                    log.debug("STT_LOADING: retrying once")
+                    log.debug("STT_LOADING: model loading, retrying after 1s")
+                    await asyncio.sleep(1.0)
                     continue
                 resp.raise_for_status()
                 return _parse_segments(resp.json())
@@ -85,6 +86,7 @@ class STTClient:
                 KeyError,
             ) as exc:
                 if attempt == 0:
+                    log.debug("STT_RETRY: %s(%s)", type(exc).__name__, str(exc)[:80])
                     continue
                 log.warning(
                     "STT_FAIL: wav_size=%d %s(%s)",
