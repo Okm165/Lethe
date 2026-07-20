@@ -195,7 +195,7 @@ class SearXNGConfig:
     base_url: str = "http://127.0.0.1:8888"
     timeout_s: float = 45.0
     max_results: int = 200
-    max_pages: int = 8
+    max_pages: int = 3
     max_concurrent: int = 3
     language: str = "en"
     categories: str = ""
@@ -355,9 +355,10 @@ class ContextConfig:
     context_ratio: Fraction of n_ctx allocated to evidence context.
         The thinking budget adapts dynamically — more context means
         the server allocates less thinking.
-    din_framing_tokens: Token budget for DIN protocol overhead
-        (=WARN block, =GOAL, =NOTE, =TOOLS, relationship lines).
-        800 accounts for a typical 7-task tree with coverage tags.
+    din_framing_tokens: Token budget for unmeasured DIN protocol overhead
+        (=TASK/=EVIDENCE markers, relationship lines, structural formatting).
+        Dynamic framing (system prefix, WARN content, goal, tools) is
+        measured separately — this covers only the fixed DIN scaffolding.
     """
 
     scoring_ga_weight: float = 0.5
@@ -369,7 +370,7 @@ class ContextConfig:
     adagres_beta_min: float = 0.3
     adagres_beta_max: float = 0.7
     context_ratio: float = 0.55
-    din_framing_tokens: int = 800
+    din_framing_tokens: int = 200
 
     def __post_init__(self) -> None:
         if not 0.0 <= self.scoring_ga_weight <= 1.0:
@@ -436,19 +437,57 @@ class MediaConfig:
     """
 
     proxy_url: str = ""
-    cdp_endpoint: str = "http://cloakbrowser:9222"
+    proxy_pool: str = ""
+    """Comma-separated list of SOCKS5 proxy URLs for horizontal proxy scaling.
+    When set, each CloakBrowser instance gets its own proxy for PDF
+    direct downloads, and HTTP fallback traffic round-robins across
+    all proxies. Falls back to ``proxy_url`` (single proxy) when unset.
+    Example: ``socks5h://tor-1:9050,socks5h://tor-2:9050,socks5h://tor-3:9050``"""
+    cdp_endpoint: str = "ws://cloak-1:9222"
+    cdp_pool: str = ""
+    """Comma-separated list of CDP endpoints for horizontal browser scaling.
+    When set, overrides ``cdp_endpoint`` with a multi-instance pool.
+    Each endpoint should point to a separate CloakBrowser container
+    with its own Tor proxy for full circuit isolation.
+    Example: ``ws://cloak-1:9222,ws://cloak-2:9222,ws://cloak-3:9222``"""
     page_timeout_ms: int = 90_000
     max_concurrent: int = 8
+    fallback_concurrency: int = 12
+    """Maximum concurrent HTTP fallback fetches. Separate from browser
+    concurrency — fallback uses httpx + Trafilatura, not CDP."""
     stt_url: str = "http://whisper:9095"
     stt_timeout_s: float = 120.0
     stt_language: str = ""
     stt_max_duration_s: int = 600
 
+    @property
+    def cdp_endpoints(self) -> list[str]:
+        """Resolved list of CDP endpoints (pool or single)."""
+        if self.cdp_pool:
+            return [e.strip() for e in self.cdp_pool.split(",") if e.strip()]
+        return [self.cdp_endpoint]
+
+    @property
+    def proxy_urls(self) -> list[str]:
+        """Resolved list of proxy URLs (pool or single).
+
+        Returns an empty list when no proxy is configured.
+        """
+        if self.proxy_pool:
+            return [p.strip() for p in self.proxy_pool.split(",") if p.strip()]
+        if self.proxy_url:
+            return [self.proxy_url]
+        return []
+
     def __post_init__(self) -> None:
+        if not self.cdp_endpoints:
+            raise ValueError("At least one CDP endpoint required (cdp_endpoint or cdp_pool)")
         if self.page_timeout_ms <= 0:
             raise ValueError("page_timeout_ms must be > 0")
         if self.max_concurrent < 1:
             raise ValueError("max_concurrent must be >= 1")
+        if self.fallback_concurrency < 1:
+            raise ValueError("fallback_concurrency must be >= 1")
         if self.stt_timeout_s <= 0:
             raise ValueError("stt_timeout_s must be > 0")
         if self.stt_max_duration_s <= 0:
@@ -479,15 +518,19 @@ class SearchConfig:
     """
 
     max_inflight: int = 8
-    discovery_max_pages: int = 6
+    discovery_max_pages: int = 2
     """SearXNG result pages per discovery expansion query. Primary
-    query uses SearXNGConfig.max_pages (8); expansion queries use
-    this value — higher pages yield more diverse URLs."""
-    max_discovery_queries: int = 20
+    query uses SearXNGConfig.max_pages (3); expansion queries use
+    fewer pages since they're breadth-oriented (diverse queries matter
+    more than deep pagination). 2 pages per query yields 20-40 URLs
+    per expansion while keeping upstream engine load sustainable."""
+    max_discovery_queries: int = 8
     """Maximum follow-up SearXNG queries from suggestion expansion.
-    Each query hits SearXNG with discovery_max_pages pages. With N
-    parallel research calls, total discovery volume is N×8 — sized
-    to keep SearXNG under ~100 requests per iteration at 1.5s gap."""
+    Each query hits SearXNG with ``discovery_max_pages`` pages. Total
+    SearXNG volume per research call ≈ 3 + (8 × 2) = 19 page requests.
+    Reduced from 20: with 4 general web engines (bing, duckduckgo, brave,
+    mojeek), 8 diverse queries already produce 160-320 unique URLs —
+    more than enough for the max_discovery_urls cap."""
     max_discovery_urls: int = 300
     """Maximum URLs entering the fetch pipeline per research session.
     With HTTP fallback unblocking browser-hostile domains, effective
@@ -503,6 +546,11 @@ class SearchConfig:
     """Unified termination potential ψ threshold. Single exit gate
     combining budget exhaustion and convergence plateau into one
     continuous field: ψ = 1 − (1 − budget_term)(1 − plateau)."""
+    domain_fail_threshold: int = 4
+    """Skip a domain after this many consecutive fetch failures within
+    a research session. Prevents wasting browser slots on Tor-hostile
+    domains. Raised from 2: transient SOCKS resets caused false skips
+    on high-value sources (arxiv.org, wikipedia.org)."""
 
     def __post_init__(self) -> None:
         if self.max_inflight < 1:
@@ -521,6 +569,10 @@ class SearchConfig:
             raise ValueError("termination_psi_threshold must be in [0, 1]")
         if not 0.0 <= self.research_ga_relative <= 1.0:
             raise ValueError("research_ga_relative must be in [0, 1]")
+        if self.discovery_max_pages < 1:
+            raise ValueError("discovery_max_pages must be >= 1")
+        if self.domain_fail_threshold < 1:
+            raise ValueError("domain_fail_threshold must be >= 1")
 
 
 @dataclass(frozen=True, slots=True)
@@ -650,9 +702,12 @@ class Config:
             ),
             media=MediaConfig(
                 proxy_url=_s("LETHE_PROXY_URL", _m.proxy_url),
+                proxy_pool=_s("LETHE_PROXY_POOL", _m.proxy_pool),
                 cdp_endpoint=_s("LETHE_CLOAKBROWSER_CDP", _m.cdp_endpoint),
+                cdp_pool=_s("LETHE_CDP_POOL", _m.cdp_pool),
                 page_timeout_ms=_i("LETHE_PAGE_TIMEOUT_MS", _m.page_timeout_ms),
                 max_concurrent=_i("LETHE_BROWSER_MAX_CONCURRENT", _m.max_concurrent),
+                fallback_concurrency=_i("LETHE_FALLBACK_CONCURRENCY", _m.fallback_concurrency),
                 stt_url=_s("LETHE_STT_URL", _m.stt_url),
                 stt_timeout_s=_f("LETHE_STT_TIMEOUT_S", _m.stt_timeout_s),
                 stt_language=_s("LETHE_STT_LANGUAGE", _m.stt_language),
@@ -714,7 +769,7 @@ class Config:
         )
 
     def validate(self) -> None:
-        """Cross-field validation — call after construction."""
+        """Log derived configuration summary. Call after construction."""
         ctx_tokens = int(self.llm_server.n_ctx * self.context.context_ratio)
         log.info(
             "CONFIG: backend=%s n_ctx=%d ctx_ratio=%.2f ctx_budget=%d "
