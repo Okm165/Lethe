@@ -31,13 +31,11 @@ from typing import Final, Protocol
 import httpx
 import numpy as np
 
-from lethe.chunk import chunk_page, compose_page_embedding
+from lethe.chunk import CHUNK_MAX_CHARS, chunk_page, compose_page_embedding
 from lethe.config.config import EmbedServerConfig  # noqa: TCH001
 
-_MAX_SINGLE_CHARS: int = 500
-"""Max chars for a single embed request that bypasses chunking.
-Aligned with chunk_page max_chars=500 for consistent granularity.
-Worst-case tokenization ~1.5 chars/token → 333 tokens, safely under ctx-size (2048)."""
+_MAX_SINGLE_CHARS: int = CHUNK_MAX_CHARS
+"""Max chars for a single embed request — aligned with chunk.CHUNK_MAX_CHARS."""
 
 log = logging.getLogger(__name__)
 
@@ -93,13 +91,14 @@ class HttpEmbedClient:
                     base_url=url,
                     timeout=config.timeout_s,
                     limits=httpx.Limits(
-                        max_connections=config.max_concurrent * 2 // len(urls),
-                        max_keepalive_connections=config.max_concurrent // len(urls),
+                        max_connections=max(1, config.max_concurrent * 2 // len(urls)),
+                        max_keepalive_connections=max(1, config.max_concurrent // len(urls)),
                         keepalive_expiry=30,
                     ),
                 )
             )
         self._rr_counter = 0
+        self._fallback_sem = asyncio.Semaphore(config.max_concurrent)
 
     @property
     def _client(self) -> httpx.AsyncClient:
@@ -122,9 +121,25 @@ class HttpEmbedClient:
         bs = self._config.batch_size
         for i in range(0, len(texts), bs):
             chunk = texts[i : i + bs]
-            has_long = any(len(t) > _MAX_SINGLE_CHARS for t in chunk)
-            if has_long:
-                await self._split_to_singles(chunk, all_embeddings, delay=0.0)
+            long_set = {j for j, t in enumerate(chunk) if len(t) > _MAX_SINGLE_CHARS}
+            if long_set:
+                short_texts = [t for j, t in enumerate(chunk) if j not in long_set]
+                short_vecs: list[np.ndarray] = []
+                if short_texts:
+                    sub = await self.embed_batch(short_texts)
+                    short_vecs = [sub[k] for k in range(len(short_texts))]
+                long_vecs: list[np.ndarray] = []
+                await self._split_to_singles(
+                    [chunk[j] for j in sorted(long_set)], long_vecs, delay=0.0
+                )
+                si, li = 0, 0
+                for j in range(len(chunk)):
+                    if j in long_set:
+                        all_embeddings.append(long_vecs[li])
+                        li += 1
+                    else:
+                        all_embeddings.append(short_vecs[si])
+                        si += 1
                 continue
             try:
                 response = await self._client.post(
@@ -190,19 +205,24 @@ class HttpEmbedClient:
         if delay > 0:
             await asyncio.sleep(delay)
         dim = self._config.model_dimensions
-        for i, text in enumerate(texts):
-            try:
-                vec = await self._embed_with_chunking(text)
-            except (httpx.HTTPError, OSError, ValueError) as exc:
-                log.warning(
-                    "EMBED_SINGLE_FAIL: item %d/%d (%d chars) %s — zero vector",
-                    i,
-                    len(texts),
-                    len(text),
-                    type(exc).__name__,
-                )
-                vec = np.zeros(dim, dtype=np.float32)
-            out.append(vec)
+        sem = self._fallback_sem
+
+        async def _one(text: str, idx: int) -> np.ndarray:
+            async with sem:
+                try:
+                    return await self._embed_with_chunking(text)
+                except (httpx.HTTPError, OSError, ValueError) as exc:
+                    log.warning(
+                        "EMBED_SINGLE_FAIL: item %d/%d (%d chars) %s — zero vector",
+                        idx,
+                        len(texts),
+                        len(text),
+                        type(exc).__name__,
+                    )
+                    return np.zeros(dim, dtype=np.float32)
+
+        results = await asyncio.gather(*(_one(t, i) for i, t in enumerate(texts)))
+        out.extend(results)
 
     async def _embed_with_chunking(self, text: str) -> np.ndarray:
         """Embed a single text, chunking if it exceeds server capacity.
