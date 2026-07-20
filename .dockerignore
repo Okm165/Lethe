@@ -1,0 +1,41 @@
+# ─── Version control ─────────────────────────────────────────────────
+.git/
+.gitignore
+
+# ─── Environment / secrets ──────────────────────────────────────────
+.env
+.env.example
+
+# ─── Virtual environment ────────────────────────────────────────────
+.venv/
+
+# ─── IDE ─────────────────────────────────────────────────────────────
+.cursor/
+.vscode/
+.idea/
+
+# ─── Tooling caches ─────────────────────────────────────────────────
+.cache/
+.mypy_cache/
+.pyright/
+.pytest_cache/
+.ruff_cache/
+__pycache__/
+*.egg-info/
+
+# ─── Tests / docs / dev files ───────────────────────────────────────
+tests/
+docs/
+Makefile
+README.md
+LICENSE
+*.md
+
+# ─── Orchestration (not part of app image) ──────────────────────────
+docker-compose.yaml
+zensical.toml
+
+# ─── Project-specific ───────────────────────────────────────────────
+.models/
+*.gguf
+*.log
