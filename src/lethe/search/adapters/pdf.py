@@ -53,11 +53,15 @@ def process_pdf(url: str, pdf_bytes: bytes) -> FetchResult:
         total_chars = 0
         for page in pages_to_read:
             text = (page.extract_text() or "").strip()
-            if text:
-                raw_pages.append(text)
-                total_chars += len(text)
-                if total_chars > _MAX_PDF_CHARS:
-                    break
+            if not text:
+                continue
+            remaining = _MAX_PDF_CHARS - total_chars
+            if remaining <= 0:
+                break
+            if len(text) > remaining:
+                text = text[:remaining]
+            raw_pages.append(text)
+            total_chars += len(text)
     except Exception as exc:
         log.warning(
             "PDF_PARSE_FAIL: url=%s size=%d err=%s(%s)",

@@ -1,9 +1,9 @@
 """Content extraction adapters -- each produces tuple[str, ...] chunks.
 
-Content arrives via two paths: CloakBrowser (Tor-proxied CDP rendering)
-and Tor-proxied HTTP fallback (httpx GET via SOCKS5 + Trafilatura).
-Both paths route through Tor for anonymity. Adapters process the
-output into embeddable chunks.
+Content arrives via two paths: CloakBrowser (CDP rendering) and HTTP
+fallback (httpx GET + Trafilatura). An optional SOCKS proxy can be
+configured for the fallback path. Adapters process output into
+embeddable chunks.
 
 Modules:
     html  -- trafilatura extraction from rendered HTML + lxml title parsing
@@ -13,8 +13,15 @@ Modules:
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 from urllib.parse import urlparse
+
+log = logging.getLogger(__name__)
+
+_ALLOWED_SCHEMES: frozenset[str] = frozenset({"http", "https"})
+"""Only http(s) URLs are fetchable — reject file://, data:, javascript:, etc."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -146,31 +153,53 @@ def is_blocked_host(host: str) -> bool:
     return any(".".join(parts[i:]) in _BLOCKED_HOSTS for i in range(1, len(parts)))
 
 
+def normalize_domain(url: str) -> str:
+    """Extract and normalize domain: lowercase, strip www. prefix.
+
+    Uses ``hostname`` (not ``netloc``) to exclude port numbers and
+    embedded credentials — prevents blocklist bypasses via explicit
+    port or ``user:pass@host`` URLs.
+    """
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower().removeprefix("www.")
+    return host
+
+
 def is_fetchable_url(url: str) -> bool:
     """Pre-filter URLs that will almost always fail or waste resources.
 
-    Rejects blocked hosts (walled gardens, noise) and binary file extensions.
+    Rejects non-http(s) schemes, URLs with embedded credentials, blocked
+    hosts (walled gardens, noise), and binary file extensions.
     Content relevance is determined downstream by goal-alignment scoring.
     """
     parsed = urlparse(url)
-    host = parsed.netloc.lower().removeprefix("www.")
+    if parsed.scheme not in _ALLOWED_SCHEMES:
+        return False
+    if parsed.username or parsed.password:
+        return False
+    host = normalize_domain(url)
+    if not host:
+        return False
     if is_blocked_host(host):
         return False
-    path_lower = parsed.path.lower()
-    return not any(path_lower.endswith(ext) for ext in _BLOCKED_EXTENSIONS)
+    suffix = PurePosixPath(parsed.path).suffix.lower()
+    return suffix not in _BLOCKED_EXTENSIONS
 
 
 def normalize_url(url: str) -> str:
     """Normalize URL for deduplication.
 
-    Lowercases host, strips www/fragment/trailing slash,
-    and normalizes scheme to https (same resource, different transport).
+    Lowercases host, strips www/fragment/trailing slash/query string/
+    credentials, and normalizes scheme to https (same resource, different
+    transport). Query strings are stripped because the same canonical
+    page is often reached with different tracking/session parameters.
     """
     parsed = urlparse(url)
-    netloc = parsed.netloc.lower().removeprefix("www.")
+    host = normalize_domain(url)
     return parsed._replace(
         scheme="https",
-        netloc=netloc,
+        netloc=host,
+        query="",
         fragment="",
         path=parsed.path.rstrip("/") or "/",
     ).geturl()
