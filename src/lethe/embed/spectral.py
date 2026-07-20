@@ -5,8 +5,8 @@ scoring. All functions are pure numpy with no side effects.
 Shared algebraic toolkit used by both the agentic loop (iterate.py)
 and the research engine (engine.py) — same math, different config.
 
-Smooth numeric primitives (clamp01, soft_gate, budget_horizon)
-live in :mod:`lethe.embed.smooth` — this module imports them.
+Smooth numeric primitives (clamp01, soft_gate) live in
+:mod:`lethe.embed.smooth` — this module imports them.
 
 Output space conventions:
   S^(D-1) — unit-norm vector, safe for dot products as cosine similarity.
@@ -27,14 +27,15 @@ from typing import Final
 import numpy as np
 from numpy.linalg import svd
 
-from lethe.embed.smooth import clamp01, clamp01_vec, soft_gate
+from lethe.embed.smooth import clamp01, clamp01_vec, soft_gate, zeros_f32
+from lethe.embed.static_ops import unit_vector
 
 log = logging.getLogger(__name__)
 
 ATTENTION_SOFTMAX_TAU: Final[float] = 10.0
 """Softmax temperature for attention-weighted aggregations.
 
-Used in attention_weighted_ga and novelty. Higher values sharpen
+Used in ``attention_weighted_ga`` (here) and ``novelty`` (``batch_ops``). Higher values sharpen
 attention toward high-scoring items; at τ=10, GA=0.8 vs GA=0.2
 gives e^8 / e^2 ≈ 400:1 attention ratio."""
 
@@ -42,8 +43,15 @@ _PLATEAU_LEVEL_TEMPERATURE: Final[float] = 8.0
 """Soft-gate temperature for the plateau level boost.
 
 Controls the steepness of the transition around min_level in
-plateau_signal. At 8.0, tanh(8×(x−threshold)) transitions
-from 0 → 1 over ≈0.15 units around the threshold."""
+plateau_signal. ``soft_gate`` applies ``tanh((x−t) × T/2)``, so at
+T=8 the effective argument is ``4×(x−min_level)``, transitioning
+from 0 → 1 over ≈0.25 units around the threshold."""
+
+
+_WARP_MAX_ANGLE: Final[float] = 0.5
+"""Maximum geodesic rotation in radians at full pressure.
+At 0.5 rad (~29°), evidence embeddings rotate meaningfully toward
+the goal without collapsing the subspace diversity."""
 
 
 def warp_toward_goal(
@@ -55,13 +63,19 @@ def warp_toward_goal(
     """Gap-adaptive geodesic rotation on S^(D-1). Branchless algebra.
 
     warp_dir = normalize(goal + pressure × gap_direction)
-    angle = pressure × 0.5 radians
+    angle = pressure × _WARP_MAX_ANGLE radians
     result = cos(angle) × emb + sin(angle) × tangent(warp_dir, emb)
 
     When pressure → 0, angle → 0, cos → 1, sin → 0: identity.
     When emb ∥ warp_dir, tangent → 0, sin/||t|| → 0: identity.
     All degenerate cases resolve to identity via continuous limits.
     """
+    if (
+        not np.all(np.isfinite(emb))
+        or not np.all(np.isfinite(goal))
+        or not np.all(np.isfinite(gap_direction))
+    ):
+        return unit_vector(emb) if np.all(np.isfinite(emb)) else emb
     # Continuous warp direction: goal + pressure-scaled gap
     raw_dir = goal + pressure * gap_direction
     dir_norm = float(np.linalg.norm(raw_dir))
@@ -75,7 +89,7 @@ def warp_toward_goal(
 
     # Geodesic rotation: angle scales linearly with pressure.
     # Final renorm projects back to S^(D-1) — eliminates FP drift.
-    angle = pressure * 0.5
+    angle = pressure * _WARP_MAX_ANGLE
     result = math.cos(angle) * emb + math.sin(angle) * (tangent / safe_t_norm)
     r_norm = float(np.linalg.norm(result))
     return (result / max(r_norm, 1e-12)).astype(emb.dtype)
@@ -156,11 +170,10 @@ class SharedSVD:
             x = x.reshape(1, -1)
 
         if float((self.s**2).sum()) < 1e-16:
-            result: np.ndarray = np.zeros(x.shape[0], dtype=np.float32)
-            return result
+            return zeros_f32(x.shape[0])
 
-        if not np.all(np.isfinite(x)):
-            return np.zeros(x.shape[0], dtype=np.float32)
+        if not bool(np.all(np.isfinite(x))):
+            return zeros_f32(x.shape[0])
 
         proj = x @ self.vt.T
         s_weights = (self.s / float(self.s[0])) ** 2
@@ -203,13 +216,19 @@ def attention_weighted_ga(
     n = len(per_item_ga)
     if n == 0:
         return 0.0
+    per_item_ga = np.nan_to_num(per_item_ga, nan=0.0, posinf=1.0, neginf=0.0)
     tau = ATTENTION_SOFTMAX_TAU
     scaled = tau * per_item_ga
     scaled = scaled - scaled.max()
     attention = np.exp(scaled)
     attention /= attention.sum()
-    combined_w = attention * (weights + 1e-8)
-    return float(np.dot(per_item_ga, combined_w) / combined_w.sum())
+    safe_weights = np.nan_to_num(weights, nan=0.0, posinf=0.0, neginf=0.0)
+    safe_weights = np.clip(safe_weights, 0.0, None)
+    combined_w = attention * (safe_weights + 1e-8)
+    denom = combined_w.sum()
+    if denom < 1e-12:
+        return 0.0
+    return float(np.dot(per_item_ga, combined_w) / denom)
 
 
 _CENTERING_ENERGY_RATIO: float = 0.05
@@ -236,6 +255,10 @@ def compute_evidence_svd(
     fails, returns EMPTY_SVD — the algebraic zero that participates in
     all downstream math correctly (coverage → 0).
     """
+    finite_mask = np.all(np.isfinite(evidence_embs), axis=1)
+    if not np.all(finite_mask):
+        evidence_embs = evidence_embs[finite_mask]
+        log.debug("SVD_FILTER: dropped %d non-finite rows", int((~finite_mask).sum()))
     n = evidence_embs.shape[0]
     if n < min_n:
         return EMPTY_SVD
