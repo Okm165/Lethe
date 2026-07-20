@@ -31,6 +31,7 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     from lethe.din.operations import ParseResult
+    from lethe.din.schema import JsonDict
 
 from lethe.config.config import LLMBackend, LLMServerConfig  # noqa: TCH001
 
@@ -46,7 +47,6 @@ _BPE_ARTIFACTS: Final = str.maketrans(
 Some vLLM + AWQ configurations emit raw BPE byte tokens instead of
 decoded characters. Ġ (U+0120) = space, Ċ (U+010A) = newline."""
 
-JsonDict = dict[str, "JsonDict | list[JsonDict] | str | int | float | bool | None"]
 _EMPTY_JSON: Final[JsonDict] = {}
 
 
@@ -125,7 +125,7 @@ def _extract_response(content: str, reasoning: str) -> tuple[str, str]:
         think, body = split_think_tags(body)
 
     extracted = _find_json_in(body)
-    if not extracted and not content and think:
+    if not extracted and think:
         extracted = _find_json_in(think)
         if extracted:
             log.debug("JSON_FROM_THINKING: fell back to thinking block for JSON extraction")
@@ -301,6 +301,8 @@ class LLMClient(Protocol):
         self,
         system: str,
         user: str,
+        *,
+        timeout_s: float = 0.0,
     ) -> LLMResponse: ...
 
     async def complete_structured(
@@ -368,7 +370,7 @@ class HttpLLMClient:
         """
         payload = self._build_payload(system, user)
         if self._backend is LLMBackend.VLLM:
-            payload["max_tokens"] = thinking_budget + 4096
+            payload["max_tokens"] = thinking_budget + 16384
             if guided_json is not None:
                 payload["guided_json"] = guided_json
         elif thinking_budget > 0:
@@ -383,19 +385,36 @@ class HttpLLMClient:
             raise LLMResponseError("LLM returned empty response")
         return result
 
+    _NO_THINK_TIMEOUT_S: float = 30.0
+    """Timeout for non-thinking calls (embed_text, goal reformulation).
+
+    These generate a single short sentence — 2-5s typical. A 30s cap
+    prevents waiting the full thinking timeout (1200s) on failures,
+    which otherwise stalls the pipeline for 20+ minutes when multiple
+    embed_text calls queue behind a dead LLM."""
+
     async def complete_no_think(
         self,
         system: str,
         user: str,
+        *,
+        timeout_s: float = 0.0,
     ) -> LLMResponse:
-        """Send a request with thinking disabled (embed_text, goal reformulation)."""
+        """Send a request with thinking disabled.
+
+        ``timeout_s=0`` (default) uses ``_NO_THINK_TIMEOUT_S`` (30s), suitable
+        for short calls like embed_text / goal reformulation.  Callers that
+        generate longer output (e.g. assembly composition) should pass an
+        explicit higher timeout.
+        """
+        effective_timeout = timeout_s if timeout_s > 0 else self._NO_THINK_TIMEOUT_S
         payload = self._build_payload(system, user)
         if self._backend is LLMBackend.LLAMACPP:
             payload["chat_template_kwargs"] = {"enable_thinking": False}
         elif self._backend is LLMBackend.VLLM:
             payload["max_tokens"] = 4096
         async with self._sem:
-            data = await self._http_call(payload)
+            data = await self._http_call(payload, timeout_override=effective_timeout)
         result = parse_text_response(data)
         if not result.response_text.strip():
             raise LLMResponseError("LLM returned empty response")
@@ -420,10 +439,9 @@ class HttpLLMClient:
         ``guided_json_schema``: when set and backend is vLLM, constrains
         output to the schema via xgrammar guided decoding (~99% JSON validity).
 
-        On parse or validation failure, feeds back the error with the full
-        Pydantic schema so the LLM can self-correct. Each repair attempt
-        uses exponential backoff with jitter and carries forward the latest
-        error context so the model sees cumulative feedback.
+        On parse or validation failure, feeds back the diagnostic errors
+        so the LLM can self-correct. Each repair attempt uses exponential
+        backoff with jitter and sees the latest error context.
         """
         total_prompt = 0
         total_completion = 0
@@ -448,18 +466,19 @@ class HttpLLMClient:
             )
 
         error_block = format_errors_for_retry(parse_result.diagnostics)
-        log.warning(
-            "STRUCTURED_PARSE_FAIL: n_diags=%d n_ops=%d first=%s",
-            len(parse_result.diagnostics),
-            len(parse_result.operations),
-            parse_result.diagnostics[0].suggestion[:200] if parse_result.diagnostics else "?",
-        )
-        log.debug(
-            "STRUCTURED_RAW_RESPONSE: len=%d preview=%s",
-            len(llm_resp.response_text),
-            repr(llm_resp.response_text[:500]),
-        )
-        if parse_result.operations:
+        if parse_result.diagnostics:
+            log.warning(
+                "STRUCTURED_PARSE_FAIL: n_diags=%d n_ops=%d first=%s",
+                len(parse_result.diagnostics),
+                len(parse_result.operations),
+                parse_result.diagnostics[0].suggestion[:200],
+            )
+            log.debug(
+                "STRUCTURED_RAW_RESPONSE: len=%d preview=%s",
+                len(llm_resp.response_text),
+                repr(llm_resp.response_text[:500]),
+            )
+        if parse_result.operations and not parse_result.diagnostics:
             return StructuredResult(
                 llm_response=llm_resp,
                 parse_result=parse_result,
@@ -469,6 +488,7 @@ class HttpLLMClient:
             )
 
         last_parse = parse_result
+        last_resp = llm_resp
         for attempt in range(1, max_repair_attempts + 1):
             delay = (2**attempt) * 0.5 + random.uniform(0, 0.25)
             await asyncio.sleep(delay)
@@ -479,7 +499,7 @@ class HttpLLMClient:
                 max_repair_attempts,
                 delay,
             )
-            repair_user = f"{user}\n\n{error_block}"
+            repair_user = error_block
             try:
                 repair_resp = await self.complete(
                     system,
@@ -495,7 +515,8 @@ class HttpLLMClient:
 
             repair_parsed = parser(repair_resp.response_text)
             last_parse = repair_parsed
-            if repair_parsed.operations:
+            last_resp = repair_resp
+            if repair_parsed.operations and not repair_parsed.diagnostics:
                 log.info(
                     "STRUCTURED_REPAIR: recovered %d ops on attempt %d",
                     len(repair_parsed.operations),
@@ -511,28 +532,42 @@ class HttpLLMClient:
 
             error_block = format_errors_for_retry(repair_parsed.diagnostics)
 
-        log.error(
-            "STRUCTURED_REPAIR: exhausted %d attempts — last_errors=[%s]",
-            max_repair_attempts,
-            "; ".join(d.suggestion[:60] for d in last_parse.diagnostics[:3]),
-        )
+        if last_parse.operations:
+            log.warning(
+                "STRUCTURED_REPAIR: exhausted %d attempts — returning partial (%d ops, %d diags)",
+                max_repair_attempts,
+                len(last_parse.operations),
+                len(last_parse.diagnostics),
+            )
+        else:
+            log.error(
+                "STRUCTURED_REPAIR: exhausted %d attempts — last_errors=[%s]",
+                max_repair_attempts,
+                "; ".join(d.suggestion[:60] for d in last_parse.diagnostics[:3]),
+            )
         return StructuredResult(
-            llm_response=llm_resp,
+            llm_response=last_resp,
             parse_result=last_parse,
             total_prompt_tokens=total_prompt,
             total_completion_tokens=total_completion,
             attempts=1 + max_repair_attempts,
         )
 
-    async def _http_call(self, payload: JsonDict) -> object:
-        """POST to llama.cpp with retry. Returns parsed JSON response."""
+    async def _http_call(
+        self, payload: JsonDict, *, timeout_override: float | None = None
+    ) -> object:
+        """POST to LLM server (llama.cpp or vLLM) with retry. Returns parsed JSON response."""
         max_retries = self._config.max_http_retries
         base_delay = self._config.http_retry_base_s
         last_exc: Exception = LLMResponseError("no attempts made")
 
         for attempt in range(max_retries + 1):
             try:
-                response = await self._client.post("/v1/chat/completions", json=payload)
+                response = await self._client.post(
+                    "/v1/chat/completions",
+                    json=payload,
+                    timeout=timeout_override,
+                )
                 response.raise_for_status()
                 try:
                     return response.json()
@@ -592,6 +627,8 @@ class FixtureLLMClient:
         self,
         system: str,
         user: str,
+        *,
+        timeout_s: float = 0.0,
     ) -> LLMResponse:
         return self._next(system)
 
