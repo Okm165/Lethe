@@ -1,18 +1,20 @@
 ---
 description: >-
-  Docker Compose stack of 7 services for self-hosted deployment, requiring
-  approximately 21 GB GPU VRAM. Covers service topology, model setup,
-  environment configuration, API usage, and troubleshooting.
+  Docker Compose stack of 9 services for self-hosted deployment, requiring
+  approximately 24 GB GPU VRAM (shared LLM + embedding + NLI) plus CPU for
+  whisper. Covers service topology, model setup, environment configuration,
+  API usage, and troubleshooting.
 ---
 
 # Deployment
 
-Lethe runs as a self-hosted Docker Compose stack of seven services. This page covers the service topology, model requirements, configuration, and development workflow. For the software [architecture](architecture.md) and [iteration cycle](agent-loop.md), see their respective pages.
+Lethe runs as a self-hosted Docker Compose stack of nine services. This page covers the service topology, model requirements, configuration, and development workflow. For the software [architecture](architecture.md) and [iteration cycle](agent-loop.md), see their respective pages.
 
 **Operational characteristics:**
 
 - **Single session** --- one research session runs at a time; concurrent requests receive HTTP 429. This is a design constraint, not a limitation: the reasoning model, graph database, and embedding model are all fully utilized during a session.
-- **GPU sharing** --- both the reasoning model (~16 GB) and embedding model (~5 GB) run on the same GPU via ROCm. Total VRAM requirement is approximately 21 GB.
+- **GPU sharing** --- the reasoning model (~17 GiB), embedding model (~2.4 GiB), and DeBERTa NLI (~0.4 GiB int8) share one GPU via ROCm. Peak VRAM: ~23.7 GiB of 24 GiB, with ~300 MiB margin managed by sub-batching and KV cache quantization.
+- **CPU services** --- Whisper runs CPU-only (no VRAM).
 - **Session graph** --- each session creates a fresh Neo4j graph that persists after completion. The graph is the audit trail of the agent's reasoning process.
 - **Streaming** --- responses stream via Server-Sent Events. The client receives real-time iteration progress, but the full answer only arrives after the assembly stage completes.
 
@@ -32,8 +34,14 @@ flowchart TB
         Embed["llama-cpp-embed<br/><small>:8090</small><br/>Embedding model (GPU)"]
         Neo["neo4j<br/><small>:7474 :7687</small><br/>Graph database"]
         SearX["searxng<br/><small>:8888</small><br/>Metasearch engine"]
-        Cloak["cloakbrowser<br/><small>:9222</small><br/>Stealth Chromium"]
-        Whisper["whisper<br/><small>:9095</small><br/>Speech-to-text"]
+        Cloak1["cloak-1<br/><small>:9222</small><br/>Stealth Chromium"]
+        Cloak2["cloak-2<br/><small>:9223</small><br/>Stealth Chromium"]
+        Cloak3["cloak-3<br/><small>:9224</small><br/>Stealth Chromium"]
+        Whisper["whisper<br/><small>:9095</small><br/>Speech-to-text (CPU)"]
+        NLI["nli<br/><small>:8070</small><br/>DeBERTa NLI (GPU int8)"]
+        Tor1["tor-1<br/><small>:9050</small><br/>Tor SOCKS5"]
+        Tor2["tor-2<br/><small>:9050</small><br/>Tor SOCKS5"]
+        Tor3["tor-3<br/><small>:9050</small><br/>Tor SOCKS5"]
     end
 
     App -->|"HTTP"| Lethe
@@ -41,8 +49,14 @@ flowchart TB
     Lethe -->|"HTTP"| Embed
     Lethe -->|"Bolt"| Neo
     Lethe -->|"HTTP"| SearX
-    Lethe -->|"CDP"| Cloak
+    Lethe -->|"CDP"| Cloak1
+    Lethe -->|"CDP"| Cloak2
+    Lethe -->|"CDP"| Cloak3
     Lethe -->|"HTTP"| Whisper
+    Lethe -->|"HTTP"| NLI
+    Cloak1 -->|"SOCKS5"| Tor1
+    Cloak2 -->|"SOCKS5"| Tor2
+    Cloak3 -->|"SOCKS5"| Tor3
 ```
 
 All services share a Docker network. The Lethe app service depends on Neo4j,
@@ -80,8 +94,8 @@ receive HTTP 429 (Too Many Requests).
 | Image | `ghcr.io/ggml-org/llama.cpp` (ROCm build) |
 | GPU | AMD ROCm (configurable via `HSA_OVERRIDE_GFX_VERSION`) |
 | Context | 32,768 tokens |
-| KV cache | Q4_0 quantization (both K and V) |
-| Format | DeepSeek reasoning (thinking mode) |
+| KV cache | Q8_0 quantization (both K and V) |
+| Format | Qwen3 hybrid reasoning (thinking mode) |
 
 The reasoning model runs in thinking mode — it produces extended reasoning
 traces before the final structured JSON response. The thinking budget is
@@ -111,7 +125,7 @@ concurrent single-embedding requests with a 50ms debounce window.
 | Auth | `neo4j/lethe-dev` (password) |
 | Database | `neo4j` (default) |
 
-Neo4j stores the complete task graph, evidence nodes, and edge relationships for each session. The database is cleared at session start, so each research session operates on a fresh graph. All graph algorithms (PPR, cycle detection, similarity sync) are implemented in application code using NumPy rather than via Neo4j's GDS plugin. This avoids a plugin dependency and keeps the deployment to the Community edition, at the cost of transferring node embeddings to the application for computation.
+Neo4j stores the task graph, evidence nodes, and edge relationships. At session start, only task nodes are cleared (`reset_tasks`) — evidence nodes and `SIMILAR_TO` edges persist across sessions, building cumulative knowledge. All graph algorithms (PPR, cycle detection, similarity sync) are implemented in application code using NumPy rather than via Neo4j's GDS plugin. This avoids a plugin dependency and keeps the deployment to the Community edition, at the cost of transferring node embeddings to the application for computation.
 
 ### searxng (Metasearch)
 
@@ -125,16 +139,18 @@ Custom configuration enables curated search engines across general, academic,
 discussion, video, and news categories. Rate limiting is disabled for
 development use.
 
-### cloakbrowser (Stealth Browser)
+### CloakBrowser Pool (Stealth Browser × 3)
 
 | Property | Value |
 |----------|-------|
-| Port | 9222 (localhost only) |
+| Services | `cloak-1` (:9222), `cloak-2` (:9223), `cloak-3` (:9224) |
 | Image | `cloakhq/cloakbrowser` |
 | Protocol | Chrome DevTools Protocol (CDP) |
+| Tor | Each instance routes through its own Tor daemon (`tor-1/2/3`) |
 
-Provides a stealth Chromium instance that evades common bot detection.
-Playwright connects via CDP for page rendering and content extraction.
+Three stealth Chromium instances with independent Tor circuits provide
+24 concurrent rendering slots (8 tabs × 3 instances). Playwright
+connects via CDP through the `BrowserPool` round-robin distributor.
 
 ### whisper (Speech-to-Text)
 
@@ -145,6 +161,27 @@ Playwright connects via CDP for page rendering and content extraction.
 | Binary | whisper.cpp server |
 
 Multi-stage build compiles whisper.cpp from source with ffmpeg and OpenMP support. Transcribes audio extracted from video content during research. The whisper service is not in Lethe's `depends_on` chain --- if it starts slowly or is unavailable, video transcription silently degrades while text-based research continues unaffected.
+
+### nli (DeBERTa NLI)
+
+| Property | Value |
+|----------|-------|
+| Port | 8070 (localhost only) |
+| Image | Built from `config/nli/Dockerfile` (ROCm PyTorch base) |
+| Model | DeBERTa-v3-large-mnli-fever-anli-ling-wanli (435M params) |
+| Device | GPU (int8 via bitsandbytes, ~0.4 GiB VRAM) |
+
+Bidirectional entailment classification for SIMILAR\_TO edge enrichment. Each evidence pair is classified in both directions; the 6 raw probabilities reduce to 3 scores (support, contradiction, confidence) that feed the NLI kernel in PPR transitions. Runs on GPU with int8 quantization (bitsandbytes) and adaptive sub-batching that halves batch size on OOM. Highest-similarity edges are enriched first when the NLI cap per iteration is reached.
+
+### proxy-pool (Tor)
+
+| Property | Value |
+|----------|-------|
+| Port | 9050 (SOCKS5, internal only) |
+| Image | Built from `config/proxy-pool/Dockerfile` |
+| Circuit isolation | Per-domain SOCKS auth |
+
+Tor SOCKS5 proxy used by CloakBrowser and the fallback HTTP crawler for anonymized web fetching. SearXNG does **not** route through Tor --- it queries search engines directly. Circuit isolation prevents cross-domain tracking.
 
 ---
 
@@ -211,7 +248,7 @@ cp .env.example .env
 # (see model table above for recommended files)
 
 # Start infrastructure services
-docker compose up -d neo4j searxng cloakbrowser llama-cpp llama-cpp-embed
+docker compose up -d
 
 # Install Playwright browser (for local development outside Docker)
 uv run playwright install chromium
@@ -243,7 +280,7 @@ reasoning/
 ├── config/             # Service configurations (SearXNG, whisper)
 ├── docs/               # This documentation (Zensical)
 ├── .env.example        # Environment variable template
-├── docker-compose.yaml # Full 7-service stack
+├── docker-compose.yaml # Full 9-service stack
 ├── Dockerfile          # Lethe app container
 ├── Makefile            # Quality gate automation
 ├── pyproject.toml      # Package metadata and tool config
@@ -314,12 +351,12 @@ The `GET /v1/models` and `GET /health` endpoints are always available regardless
 |---------|-------|------------|
 | HTTP 429 on every request | A previous session is still running or crashed without releasing the lock | Restart the `lethe` container; the lock is in-process and resets on restart |
 | `ConnectionRefusedError` to Neo4j | Neo4j not ready or wrong URI | Check `docker compose logs neo4j` for startup; verify `LETHE_NEO4J_URI` matches the Bolt port (7687) |
-| `CUDA out of memory` / ROCm allocation failure | Total VRAM exceeds GPU capacity (~21 GB required) | Reduce context size in llama-cpp flags, use a smaller quantization (Q3_K_M), or split models across GPUs |
+| `CUDA out of memory` / ROCm allocation failure | Total VRAM exceeds GPU capacity (~22.7 GB for LLM+embed+NLI) | Reduce context size in llama-cpp flags, or use a smaller quantization |
 | Embedding requests timeout (300s) | Large batch with slow GPU, or llama-cpp-embed not responding | Check `docker compose logs llama-cpp-embed`; increase `embed.timeout_s` in config; verify GPU is assigned |
 | Research returns no evidence | SearXNG or CloakBrowser not reachable | `curl http://localhost:8888/search?q=test&format=json` to test SearXNG; check CloakBrowser logs for CDP errors |
 | PDF content missing from evidence | CloakBrowser attempting to render PDFs in Chrome viewer | Verify `BrowserClient` direct-HTTP PDF path is working; check the page URL is a valid PDF |
 | Video transcription absent | whisper service not running or unreachable | Expected if whisper is slow to start; text-based research continues. Check `docker compose logs whisper` |
-| Session terminates after 1--2 iterations | Convergence threshold too low or minimum iterations too low | Raise `convergence_term_threshold` (default 0.55; no env var --- edit `config/config.py`) or raise `LETHE_MIN_ITERS_CONVERGENCE`; check if the question is too narrow |
+| Session terminates after 1--2 iterations | Convergence threshold too low or minimum iterations too low | Raise `convergence_term_threshold` (default 0.82) via `LETHE_CONVERGENCE_TERM_THRESHOLD` or raise `LETHE_MIN_ITERS_CONVERGENCE` (default 5); check if the question is too narrow |
 
 For GPU compatibility beyond AMD ROCm, rebuild the llama.cpp images with
 the appropriate backend (`CUDA`, `Vulkan`, `Metal`). The `HSA_OVERRIDE_GFX_VERSION`

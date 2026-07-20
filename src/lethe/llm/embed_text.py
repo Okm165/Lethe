@@ -4,7 +4,7 @@ Generates concise embedding-optimized text that captures the core fact
 from longer content. The embedding model encodes this projection rather
 than raw content, improving vector retrieval quality.
 
-Falls back to mechanical stripping when LLM is unavailable.
+Falls back to raw text when LLM is unavailable.
 """
 
 from __future__ import annotations
@@ -25,8 +25,8 @@ _EMBED_TEXT_SYSTEM: Final = (
     "ONE sentence: the specific claim or fact. "
     "Include names, numbers, dates — the details that distinguish this from related content. "
     "No meta-language ('this article', 'the author'). "
-    "Good: 'eBPF CVE-2023-2163 enables unprivileged escalation via verifier bounds bypass' "
-    "Bad: 'This discusses security vulnerabilities in the eBPF subsystem'"
+    "Good: 'TCP Reno uses AIMD to converge on fair bandwidth allocation' "
+    "Bad: 'This discusses network congestion control algorithms'"
 )
 
 _EMBED_INPUT_CHAR_LIMIT: Final[int] = 24_000
@@ -35,8 +35,8 @@ _EMBED_INPUT_CHAR_LIMIT: Final[int] = 24_000
 async def generate_embed_text(llm: LLMClient, raw_text: str) -> str:
     """Generate embedding-optimized text via LLM reasoning.
 
-    Sends up to ~2K tokens for quality claim identification. Full content
-    lives in the node; embed_text drives vector retrieval only.
+    Sends up to 24K chars (~6–8K tokens) for claim identification. Full
+    content lives in the node; embed_text drives vector retrieval only.
     """
     bounded = raw_text[:_EMBED_INPUT_CHAR_LIMIT]
     try:
@@ -45,14 +45,14 @@ async def generate_embed_text(llm: LLMClient, raw_text: str) -> str:
             user=bounded,
         )
         result = response.response_text.strip()
-        return result if result else raw_text
+        return result if result else bounded
     except (LLMResponseError, httpx.HTTPError) as exc:
         log.warning(
-            "EMBED_TEXT_GEN_FAIL: %s — falling back to raw text (%d chars)",
+            "EMBED_TEXT_GEN_FAIL: %s — falling back to bounded text (%d chars)",
             exc,
-            len(raw_text),
+            len(bounded),
         )
-        return raw_text
+        return bounded
 
 
 _GOAL_REFORMULATION_SYSTEM: Final = (
@@ -65,16 +65,17 @@ _GOAL_REFORMULATION_SYSTEM: Final = (
 
 async def reformulate_goal(goal: str, llm: LLMClient) -> str:
     """Expand a terse user goal into a detailed research objective for embedding."""
+    bounded = goal[:_EMBED_INPUT_CHAR_LIMIT]
     try:
         response = await llm.complete_no_think(
             system=_GOAL_REFORMULATION_SYSTEM,
-            user=goal,
+            user=bounded,
         )
         result = response.response_text.strip()
-        return result if result else goal
+        return result if result else bounded
     except (LLMResponseError, httpx.HTTPError) as exc:
         log.warning("GOAL_REFORMULATE_FAIL: %s — using raw goal", exc)
-        return goal
+        return bounded
 
 
 async def resolve_embed_text(

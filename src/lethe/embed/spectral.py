@@ -5,8 +5,8 @@ scoring. All functions are pure numpy with no side effects.
 Shared algebraic toolkit used by both the agentic loop (iterate.py)
 and the research engine (engine.py) — same math, different config.
 
-Smooth numeric primitives (softplus, clamp01, soft_gate, budget_horizon)
-live in :mod:`lethe.embed.smooth` — this module imports them.
+Smooth numeric primitives (clamp01, soft_gate) live in
+:mod:`lethe.embed.smooth` — this module imports them.
 
 Output space conventions:
   S^(D-1) — unit-norm vector, safe for dot products as cosine similarity.
@@ -27,9 +27,31 @@ from typing import Final
 import numpy as np
 from numpy.linalg import svd
 
-from lethe.embed.smooth import clamp01, clamp01_vec, soft_gate
+from lethe.embed.smooth import clamp01, clamp01_vec, soft_gate, zeros_f32
+from lethe.embed.static_ops import unit_vector
 
 log = logging.getLogger(__name__)
+
+ATTENTION_SOFTMAX_TAU: Final[float] = 10.0
+"""Softmax temperature for attention-weighted aggregations.
+
+Used in ``attention_weighted_ga`` (here) and ``novelty`` (``batch_ops``). Higher values sharpen
+attention toward high-scoring items; at τ=10, GA=0.8 vs GA=0.2
+gives e^8 / e^2 ≈ 400:1 attention ratio."""
+
+_PLATEAU_LEVEL_TEMPERATURE: Final[float] = 8.0
+"""Soft-gate temperature for the plateau level boost.
+
+Controls the steepness of the transition around min_level in
+plateau_signal. ``soft_gate`` applies ``tanh((x−t) × T/2)``, so at
+T=8 the effective argument is ``4×(x−min_level)``, transitioning
+from 0 → 1 over ≈0.25 units around the threshold."""
+
+
+_WARP_MAX_ANGLE: Final[float] = 0.5
+"""Maximum geodesic rotation in radians at full pressure.
+At 0.5 rad (~29°), evidence embeddings rotate meaningfully toward
+the goal without collapsing the subspace diversity."""
 
 
 def warp_toward_goal(
@@ -41,13 +63,19 @@ def warp_toward_goal(
     """Gap-adaptive geodesic rotation on S^(D-1). Branchless algebra.
 
     warp_dir = normalize(goal + pressure × gap_direction)
-    angle = pressure × 0.5 radians
+    angle = pressure × _WARP_MAX_ANGLE radians
     result = cos(angle) × emb + sin(angle) × tangent(warp_dir, emb)
 
     When pressure → 0, angle → 0, cos → 1, sin → 0: identity.
     When emb ∥ warp_dir, tangent → 0, sin/||t|| → 0: identity.
     All degenerate cases resolve to identity via continuous limits.
     """
+    if (
+        not np.all(np.isfinite(emb))
+        or not np.all(np.isfinite(goal))
+        or not np.all(np.isfinite(gap_direction))
+    ):
+        return unit_vector(emb) if np.all(np.isfinite(emb)) else emb
     # Continuous warp direction: goal + pressure-scaled gap
     raw_dir = goal + pressure * gap_direction
     dir_norm = float(np.linalg.norm(raw_dir))
@@ -61,7 +89,7 @@ def warp_toward_goal(
 
     # Geodesic rotation: angle scales linearly with pressure.
     # Final renorm projects back to S^(D-1) — eliminates FP drift.
-    angle = pressure * 0.5
+    angle = pressure * _WARP_MAX_ANGLE
     result = math.cos(angle) * emb + math.sin(angle) * (tangent / safe_t_norm)
     r_norm = float(np.linalg.norm(result))
     return (result / max(r_norm, 1e-12)).astype(emb.dtype)
@@ -92,6 +120,8 @@ def convergence_score(
     """
     if len(weights) != 3:
         raise ValueError(f"convergence_score requires 3 weights, got {len(weights)}")
+    if any(w < 0.0 for w in weights):
+        raise ValueError(f"convergence_score weights must be non-negative, got {weights}")
     w_sum = sum(weights)
     if abs(w_sum - 1.0) > 1e-6:
         raise ValueError(f"convergence_score weights must sum to 1.0, got {w_sum}")
@@ -108,8 +138,8 @@ def convergence_score(
 class SharedSVD:
     """Shared SVD computation for one iteration's evidence matrix.
 
-    Energy-weighted SVD projection: coverage and reconstruction use
-    sᵢ²/Σsⱼ² weights so dominant singular directions contribute more.
+    Unweighted subspace projection: coverage measures the fraction of
+    a query's energy spanned by the evidence basis.
 
     Attributes:
         s: Singular values from mean-centered evidence SVD.
@@ -119,52 +149,39 @@ class SharedSVD:
     s: np.ndarray
     vt: np.ndarray
 
-    def _energy_weights(self) -> np.ndarray:
-        """Normalized squared singular values: sᵢ²/Σsⱼ²."""
-        s_sq = self.s**2
-        return (s_sq / float(s_sq.sum())).astype(np.float32)
-
     def coverage(self, x: np.ndarray) -> np.ndarray:
-        """Unweighted subspace projection coverage onto SVD basis.
+        """Singular-value-weighted subspace coverage onto SVD basis.
 
-        coverage(x) = Σᵢ (vᵢ·x)² / ‖x‖²
+        coverage(x) = Σᵢ wᵢ·(vᵢ·x)² / (‖x‖² · Σᵢ wᵢ)
+        where wᵢ = (sᵢ/s₁)² — relative variance captured by direction i.
 
-        Measures the fraction of x's energy that lies in the evidence
-        subspace, independent of singular value magnitudes. Reaches 1.0
-        when x is fully spanned by the evidence basis.
-        Energy weighting is reserved for reconstruct() (gap direction),
-        where dominant patterns should contribute more to the residual.
+        Unlike unweighted projection (which trivially reaches 1.0 at full
+        rank), this measures how much of x's energy aligns with the HIGH-
+        VARIANCE directions of the evidence. Poorly-represented directions
+        (small sᵢ) contribute little even if they span x — so vectors
+        aligned with under-explored evidence regions report low coverage.
 
-        Normalizing by ‖x‖² makes coverage a true fraction in [0,1]
-        regardless of input norm. Accepts (D,) or (N, D).
-        Returns shape (N,) or (1,) for single vector.
+        This keeps the gap mechanism active for large evidence sets (>D nodes)
+        where unweighted coverage saturates at 1.0 immediately.
+        Accepts (D,) or (N, D). Returns shape (N,) or (1,).
         """
         single = x.ndim == 1
         if single:
             x = x.reshape(1, -1)
 
         if float((self.s**2).sum()) < 1e-16:
-            result: np.ndarray = np.zeros(x.shape[0], dtype=np.float32)
-            return result
+            return zeros_f32(x.shape[0])
+
+        if not bool(np.all(np.isfinite(x))):
+            return zeros_f32(x.shape[0])
 
         proj = x @ self.vt.T
-        raw = np.sum(proj**2, axis=1)
+        s_weights = (self.s / float(self.s[0])) ** 2
+        weighted_proj_sq = proj**2 * s_weights.reshape(1, -1)
+        raw = np.sum(weighted_proj_sq, axis=1)
         x_norms_sq = np.maximum(np.sum(x**2, axis=1), 1e-16)
-        return clamp01_vec((raw / x_norms_sq).astype(np.float32))
-
-    def reconstruct(self, x: np.ndarray) -> np.ndarray:
-        """Energy-weighted reconstruction of x from SVD subspace.
-
-        recon(x) = Σᵢ eᵢ×(vᵢ·x)×vᵢ
-
-        The residual (x - recon) points toward least-covered dimensions.
-        """
-        if float((self.s**2).sum()) < 1e-16:
-            return np.zeros_like(x)
-
-        energy_w = self._energy_weights()
-        projections = self.vt @ x
-        return (energy_w * projections.astype(np.float32)) @ self.vt.astype(np.float32)
+        max_coverage = float(np.sum(s_weights))
+        return clamp01_vec((raw / (x_norms_sq * max_coverage)).astype(np.float32))
 
 
 EMPTY_SVD: Final[SharedSVD] = SharedSVD(
@@ -180,46 +197,68 @@ Eliminates Optional[SharedSVD] from the type system entirely.
 """
 
 
-def top_k_weighted_ga(
+def attention_weighted_ga(
     per_item_ga: np.ndarray,
     weights: np.ndarray,
 ) -> float:
-    """Strength × attention-weighted goal alignment aggregate.
+    """Attention-weighted goal alignment aggregate.
 
     Softmax attention (τ=10) over GA values concentrates weight on
     highest-GA items — C∞ approximation of top-k without discrete
-    boundary. Strength (evidence quality) further modulates contribution.
+    boundary. Weights (e.g. evidence strength) further modulate contribution.
 
-    combined_weight = softmax(τ × ga) × (strength + ε)
+    combined_weight = softmax(τ × ga) × (weight + ε)
     result = Σ(ga × combined_weight) / Σ(combined_weight)
 
-    Epsilon floor on weights ensures continuous fallback: when strengths→0,
+    Epsilon floor ensures continuous fallback: when weights→0 (or all ones),
     combined_w ∝ attention, so result converges to attention-only average.
-    No conditional branch needed.
     """
     n = len(per_item_ga)
     if n == 0:
         return 0.0
-    tau = 10.0
+    per_item_ga = np.nan_to_num(per_item_ga, nan=0.0, posinf=1.0, neginf=0.0)
+    tau = ATTENTION_SOFTMAX_TAU
     scaled = tau * per_item_ga
     scaled = scaled - scaled.max()
     attention = np.exp(scaled)
     attention /= attention.sum()
-    combined_w = attention * (weights + 1e-8)
-    return float(np.dot(per_item_ga, combined_w) / combined_w.sum())
+    safe_weights = np.nan_to_num(weights, nan=0.0, posinf=0.0, neginf=0.0)
+    safe_weights = np.clip(safe_weights, 0.0, None)
+    combined_w = attention * (safe_weights + 1e-8)
+    denom = combined_w.sum()
+    if denom < 1e-12:
+        return 0.0
+    return float(np.dot(per_item_ga, combined_w) / denom)
+
+
+_CENTERING_ENERGY_RATIO: float = 0.05
+"""When ‖centered‖_F / ‖embs‖_F < τ, the mean direction dominates.
+
+Near-duplicate evidence lives mostly along the mean; centered SVD
+misses it entirely. Below this ratio we prepend unit(mean) to the
+SVD basis so coverage/gap see the dominant direction. The ratio is
+Frobenius norm, not squared — linear in signal, not energy."""
 
 
 def compute_evidence_svd(
     evidence_embs: np.ndarray,
-    min_n: int = 3,
+    min_n: int = 2,
 ) -> SharedSVD:
     """Compute shared SVD of mean-centered evidence matrix.
+
+    Hybrid basis: when centered energy is a small fraction of total
+    energy (near-duplicate evidence), prepend unit(mean) to the SVD
+    basis. This ensures coverage(goal) and gap(goal) reflect the
+    dominant evidence direction, not just inter-evidence variance.
 
     Always returns a valid SharedSVD. When data is insufficient or SVD
     fails, returns EMPTY_SVD — the algebraic zero that participates in
     all downstream math correctly (coverage → 0).
-    No caller ever receives None. No branching required downstream.
     """
+    finite_mask = np.all(np.isfinite(evidence_embs), axis=1)
+    if not np.all(finite_mask):
+        evidence_embs = evidence_embs[finite_mask]
+        log.debug("SVD_FILTER: dropped %d non-finite rows", int((~finite_mask).sum()))
     n = evidence_embs.shape[0]
     if n < min_n:
         return EMPTY_SVD
@@ -235,11 +274,38 @@ def compute_evidence_svd(
 
     tol = float(s[0]) * max(centered.shape) * float(np.finfo(s.dtype).eps)
     s_pos = s[s > tol]
-    if len(s_pos) == 0:
+
+    raw_norm = float(np.linalg.norm(evidence_embs, "fro"))
+    centered_norm = float(np.linalg.norm(centered, "fro"))
+    low_variance = raw_norm > 1e-12 and (centered_norm / raw_norm) < _CENTERING_ENERGY_RATIO
+
+    if len(s_pos) == 0 and not low_variance:
         return EMPTY_SVD
 
     nrank = len(s_pos)
-    return SharedSVD(s=s[:nrank], vt=vt[:nrank])
+    s_kept = s[:nrank] if nrank > 0 else np.array([], dtype=s.dtype)
+    vt_kept = vt[:nrank] if nrank > 0 else np.empty((0, vt.shape[1]), dtype=vt.dtype)
+
+    mean_norm = float(np.linalg.norm(mean_emb))
+    if low_variance and mean_norm > 1e-12:
+        mean_dir = (mean_emb / mean_norm).astype(vt.dtype).reshape(1, -1)
+        synthetic_s = raw_norm / math.sqrt(n)
+        if nrank > 0:
+            vt_kept = np.vstack([mean_dir, vt_kept])
+            s_kept = np.concatenate([np.array([synthetic_s], dtype=s.dtype), s_kept])
+        else:
+            vt_kept = mean_dir
+            s_kept = np.array([synthetic_s], dtype=s.dtype)
+
+    if s_kept.shape[0] == 0:
+        return EMPTY_SVD
+
+    if vt_kept.shape[0] > 1:
+        q, _ = np.linalg.qr(vt_kept.T, mode="reduced")
+        vt_kept = q.T.astype(vt.dtype)
+        s_kept = s_kept[: vt_kept.shape[0]]
+
+    return SharedSVD(s=s_kept, vt=vt_kept)
 
 
 _TRACKER_MAX_HISTORY: Final = 32
@@ -291,5 +357,5 @@ class ConvergenceTracker:
         variance = sum((x - mean_score) ** 2 for x in recent) / len(recent)
         std = math.sqrt(variance)
         stability = math.exp(-((std / threshold) ** 2))
-        level_boost = soft_gate(mean_score, min_level, temperature=8.0)
+        level_boost = soft_gate(mean_score, min_level, temperature=_PLATEAU_LEVEL_TEMPERATURE)
         return stability * level_boost * data_confidence

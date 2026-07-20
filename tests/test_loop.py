@@ -113,12 +113,12 @@ class TestDetectCycles:
             Edge(src=NodeId("a"), tgt=NodeId("b"), etype=EdgeType.SUBTASK_OF),
             Edge(src=NodeId("b"), tgt=NodeId("c"), etype=EdgeType.SUBTASK_OF),
         )
-        assert detect_cycles(acyclic) is None
-        assert detect_cycles(()) is None
+        assert not detect_cycles(acyclic)
+        assert not detect_cycles(())
 
         cyclic = acyclic + (Edge(src=NodeId("c"), tgt=NodeId("a"), etype=EdgeType.DEPENDS_ON),)
         cycle = detect_cycles(cyclic)
-        assert cycle is not None
+        assert cycle
         assert len(cycle) >= 2
 
 
@@ -148,8 +148,8 @@ class TestEmbedTextResolution:
 
     @pytest.mark.asyncio
     async def test_generate_embed_text_with_llm_and_fallback(self) -> None:
-        from lethe.embed.embed_text import generate_embed_text
         from lethe.llm.client import FixtureLLMClient
+        from lethe.llm.embed_text import generate_embed_text
 
         llm = FixtureLLMClient(responses=("Memory allocation bottleneck in inner loop",))
         result = await generate_embed_text(
@@ -164,8 +164,8 @@ class TestEmbedTextResolution:
     @pytest.mark.asyncio
     async def test_resolve_two_tiers(self) -> None:
         """resolve_embed_text: stored wins, then LLM generation."""
-        from lethe.embed.embed_text import resolve_embed_text
         from lethe.llm.client import FixtureLLMClient
+        from lethe.llm.embed_text import resolve_embed_text
 
         llm = FixtureLLMClient(responses=("LLM distilled",))
         assert await resolve_embed_text("raw", llm, stored="already set") == "already set"
@@ -323,29 +323,7 @@ class TestCollectSections:
             Edge(src=NodeId("root"), tgt=NodeId("rev1"), etype=EdgeType.PRODUCED),
         )
         sections = collect_sections(nodes, NodeId("root"), edges)
-        assert len(sections) == 1
-        _, content = sections[0]
-        assert "Child composed text." in content
-        assert "0xABCD1234" in content
-
-
-class TestZeroDeficitSelection:
-    """When all tasks have full coverage, GA must still differentiate."""
-
-    def test_smooth_max_preserves_ga_ranking_at_zero_deficit(self) -> None:
-        """With deficit=0 for all tasks, smooth_max(0, floor) ensures
-        GA still drives meaningful selection scores."""
-        from lethe.embed.smooth import clamp01, smooth_max
-
-        floor = 0.01
-        ga_high, ga_low = 0.9, 0.3
-        deficit = 0.0  # all tasks fully covered
-
-        # Old behavior: ga * deficit = 0 for both → degenerate
-        assert ga_high * deficit == ga_low * deficit == 0.0
-
-        # New behavior: smooth_max(deficit, floor) > 0 → GA breaks tie
-        score_high = clamp01(ga_high) * smooth_max(deficit, floor)
-        score_low = clamp01(ga_low) * smooth_max(deficit, floor)
-        assert score_high > score_low
-        assert score_high > 0.0
+        assert len(sections) == 2
+        all_content = " ".join(content for _, content in sections)
+        assert "Child composed text." in all_content
+        assert "0xABCD1234" in all_content

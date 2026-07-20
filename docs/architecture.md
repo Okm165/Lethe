@@ -56,12 +56,10 @@ src/lethe/
  |     |-- batch_ops.py   Set-level operations (novelty, gap projection)
  |     |-- spectral.py    SharedSVD, eigengap, Grassmannian convergence
  |     |-- smooth.py      C-infinity primitives (soft_gate, budget_horizon)
- |     |-- client.py      HTTP client for llama.cpp embedding server
- |     +-- embed_text.py  LLM projection of content to embed-optimized text
+ |     +-- client.py      HTTP client for llama.cpp embedding server
  |
  |-- context/             Evidence selection for LLM prompts
- |     |-- __init__.py    compose_context() pipeline
- |     |-- score.py       GA/PPR blend with budget pressure modulation
+ |     |-- __init__.py    compose_context() pipeline + GA/PPR scoring
  |     |-- knapsack.py    Greedy MIG packing + AdaGReS redundancy
  |     +-- expand.py      PPR-based candidate expansion
  |
@@ -71,7 +69,8 @@ src/lethe/
  |     +-- budget_mgr.py  Token/iteration/wall-clock tracking + convergence
  |
  |-- llm/                 Reasoning model client
- |     +-- client.py      Stateless HTTP, thinking extraction, repair retries
+ |     |-- client.py      Stateless HTTP, thinking extraction, repair retries
+ |     +-- embed_text.py  LLM projection of content to embed-optimized text
  |
  |-- compose/             Final answer assembly
  |     +-- assembly.py    DFS section collection + MMR ordering + LLM compose
@@ -162,7 +161,7 @@ The Makefile encodes import restrictions that prevent layer violations. These ru
 | P4 | `din/` must not import `embed/`, `llm/`, or `graph.store` | Protocol layer is pure data transformation |
 | P6 | `tools/` must not import `graph.store` | Tools interact with the graph only through the orchestrator |
 | P7 | `llm/` must not import `graph/` | LLM client is a stateless HTTP adapter |
-| P8 | `embed/` must not import `graph.store`, `din`, `llm`, or `loop` | Embedding algebra is pure computation (except `embed_text` → `llm`) |
+| P8 | `embed/` must not import `graph.store`, `din`, `llm`, or `loop` | Embedding algebra is pure computation |
 | P9 | `context/` must not import `llm/` | Context composition is numeric, not LLM-driven |
 | P11 | `drivers/` must not import `loop/`, `tools/`, or `main` | I/O adapters are leaf dependencies |
 
@@ -345,7 +344,7 @@ The `drivers/` package wraps external service communication behind narrow interf
 
 **Frozen configuration hierarchy.** Every numeric threshold lives in `config/config.py` as a frozen dataclass field with validation in `__post_init__` ([Configuration](configuration.md)). No module defines its own magic numbers. Runtime overrides use `LETHE_*` environment variables. This makes the system's behavior fully auditable from a single file and prevents the "magic constant drift" common in research codebases where thresholds accumulate across scattered modules.
 
-**Two loops, one algebra.** The [agent loop](agent-loop.md) and [research engine](research-engine.md) share the same mathematical functions (SharedSVD, convergence_score, goal_alignment, soft_gate) with different [configuration](configuration.md) parameters. This symmetry reflects that both solve the same fundamental problem --- explore an information space until convergence --- at different scales and with different I/O. The agent loop explores a task graph; the research engine explores a GA-ranked URL queue. Both use $\psi$ for termination, though at different thresholds (0.55 agent, 0.70 research).
+**Two loops, one algebra.** The [agent loop](agent-loop.md) and [research engine](research-engine.md) share the same mathematical functions (SharedSVD, convergence_score, goal_alignment, soft_gate) with different [configuration](configuration.md) parameters. This symmetry reflects that both solve the same fundamental problem --- explore an information space until convergence --- at different scales and with different I/O. The agent loop explores a task graph; the research engine explores a GA-ranked URL queue. Both use $\psi$ for termination, though at different thresholds (0.82 agent, 0.70 research).
 
 **LLM owns recovery and composition.** The orchestrator does not implement algorithmic recovery strategies (retry with different parameters, escalate to a supervisor agent, classify failures). Instead, the LLM observes the graph state --- including dead-end siblings, zero-yield hints, and qualitative coverage tags --- and decides its own recovery through DIN operations: creating new subtasks, redirecting effort, or marking approaches as dead ends. This deliberate absence of algorithmic recovery code reflects a design conviction validated during development: heuristic detection by the orchestrator combined with LLM-directed repair outperformed prescriptive recovery pipelines.
 

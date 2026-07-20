@@ -1,12 +1,17 @@
 """HTTP client for the llama.cpp embedding server.
 
-Async interface to the dedicated embedding server (Qwen3-Embedding-4B
+Async interface to the dedicated embedding server (Qwen3-Embedding-0.6B
 on GPU). Handles batching, L2 normalization, and auto-chunking for
 texts exceeding server ctx-size.
 
 Qwen3-native format: raw text for documents, ``Instruct/Query`` prefix
 for queries. Long texts are chunked via ``chunk_page`` and composed via
 position-weighted mean (``compose_page_embedding``).
+
+Load balancing: when ``base_url`` contains comma-separated URLs
+(e.g. ``http://node-0:8090,http://node-1:8090``), requests are
+distributed round-robin across all backends. This ensures both GPU
+replicas are utilized evenly regardless of K8s kube-proxy behavior.
 
 Resilience: on 500 (KV cache pressure from --parallel), the batch is
 split into individual requests. On HTTP errors, the batch is retried
@@ -21,28 +26,33 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from typing import Protocol
+from typing import Final, Protocol
 
 import httpx
 import numpy as np
 
-from lethe.chunk import chunk_page, compose_page_embedding
+from lethe.chunk import CHUNK_MAX_CHARS, chunk_page, compose_page_embedding
 from lethe.config.config import EmbedServerConfig  # noqa: TCH001
 
-_MAX_SINGLE_CHARS: int = 500
-"""Max chars for a single embed request that bypasses chunking.
-Aligned with chunk_page max_chars=500 for consistent granularity.
-Worst-case tokenization ~1.5 chars/token → 333 tokens, safely under 1024."""
+_MAX_SINGLE_CHARS: int = CHUNK_MAX_CHARS
+"""Max chars for a single embed request — aligned with chunk.CHUNK_MAX_CHARS."""
 
 log = logging.getLogger(__name__)
 
 
+QUERY_INSTRUCTION_DEFAULT: Final[str] = (
+    "Given a web search query, retrieve relevant passages that answer the query"
+)
+"""Qwen3-Embedding default query instruction prefix."""
+
+
+def format_query_prompt(text: str, instruction: str = QUERY_INSTRUCTION_DEFAULT) -> str:
+    """Wrap text in the Qwen3-Embedding ``Instruct/Query`` prefix."""
+    return f"Instruct: {instruction}\nQuery: {text}"
+
+
 class EmbedClient(Protocol):
     """Embedding client protocol."""
-
-    async def embed_single(self, text: str) -> np.ndarray:
-        """Embed a single text string. Returns L2-normalized vector."""
-        ...
 
     async def embed_batch(self, texts: list[str]) -> np.ndarray:
         """Embed multiple texts. Returns (N, D) L2-normalized matrix."""
@@ -62,20 +72,40 @@ class EmbedClient(Protocol):
 
 
 class HttpEmbedClient:
-    """Production adapter: HTTP to llama.cpp embedding server."""
+    """Production adapter: HTTP to llama.cpp embedding server.
+
+    Supports round-robin load balancing across multiple URLs. When
+    ``config.base_url`` contains commas, each request is routed to
+    the next backend in sequence (atomic modulo counter).
+    """
 
     def __init__(self, config: EmbedServerConfig) -> None:
         self._config = config
-        self._client = httpx.AsyncClient(
-            base_url=config.base_url,
-            timeout=config.timeout_s,
-        )
+        urls = [u.strip() for u in config.base_url.split(",") if u.strip()]
+        if not urls:
+            urls = [config.base_url]
+        self._clients: list[httpx.AsyncClient] = []
+        for url in urls:
+            self._clients.append(
+                httpx.AsyncClient(
+                    base_url=url,
+                    timeout=config.timeout_s,
+                    limits=httpx.Limits(
+                        max_connections=max(1, config.max_concurrent * 2 // len(urls)),
+                        max_keepalive_connections=max(1, config.max_concurrent // len(urls)),
+                        keepalive_expiry=30,
+                    ),
+                )
+            )
+        self._rr_counter = 0
+        self._fallback_sem = asyncio.Semaphore(config.max_concurrent)
 
-    async def embed_single(self, text: str) -> np.ndarray:
-        """Embed one text by delegating to ``embed_batch``."""
-        batch = await self.embed_batch([text])
-        result: np.ndarray = batch[0]
-        return result
+    @property
+    def _client(self) -> httpx.AsyncClient:
+        """Round-robin select next backend."""
+        idx = self._rr_counter % len(self._clients)
+        self._rr_counter += 1
+        return self._clients[idx]
 
     async def embed_batch(self, texts: list[str]) -> np.ndarray:
         """Embed texts in server-sized batches, returning (N, D) L2-normalized matrix.
@@ -91,9 +121,25 @@ class HttpEmbedClient:
         bs = self._config.batch_size
         for i in range(0, len(texts), bs):
             chunk = texts[i : i + bs]
-            has_long = any(len(t) > _MAX_SINGLE_CHARS for t in chunk)
-            if has_long:
-                await self._split_to_singles(chunk, all_embeddings, delay=0.0)
+            long_set = {j for j, t in enumerate(chunk) if len(t) > _MAX_SINGLE_CHARS}
+            if long_set:
+                short_texts = [t for j, t in enumerate(chunk) if j not in long_set]
+                short_vecs: list[np.ndarray] = []
+                if short_texts:
+                    sub = await self.embed_batch(short_texts)
+                    short_vecs = [sub[k] for k in range(len(short_texts))]
+                long_vecs: list[np.ndarray] = []
+                await self._split_to_singles(
+                    [chunk[j] for j in sorted(long_set)], long_vecs, delay=0.0
+                )
+                si, li = 0, 0
+                for j in range(len(chunk)):
+                    if j in long_set:
+                        all_embeddings.append(long_vecs[li])
+                        li += 1
+                    else:
+                        all_embeddings.append(short_vecs[si])
+                        si += 1
                 continue
             try:
                 response = await self._client.post(
@@ -139,6 +185,9 @@ class HttpEmbedClient:
             raise ValueError(
                 f"Embed batch shape mismatch: expected {len(texts)} rows, got {result.shape[0]}"
             )
+        expected_dim = self._config.model_dimensions
+        if result.shape[1] != expected_dim:
+            raise ValueError(f"Embed dim mismatch: expected {expected_dim}, got {result.shape[1]}")
         return result
 
     async def _split_to_singles(
@@ -148,17 +197,38 @@ class HttpEmbedClient:
         *,
         delay: float,
     ) -> None:
-        """Fallback: embed each text individually after a batch failure."""
+        """Fallback: embed each text individually after a batch failure.
+
+        Connection errors yield zero vectors (caught by downstream
+        ``EV_ZERO_NORM_SKIP`` checks) instead of crashing the pipeline.
+        """
         if delay > 0:
             await asyncio.sleep(delay)
-        for text in texts:
-            vec = await self._embed_with_chunking(text)
-            out.append(vec)
+        dim = self._config.model_dimensions
+        sem = self._fallback_sem
+
+        async def _one(text: str, idx: int) -> np.ndarray:
+            async with sem:
+                try:
+                    return await self._embed_with_chunking(text)
+                except (httpx.HTTPError, OSError, ValueError) as exc:
+                    log.warning(
+                        "EMBED_SINGLE_FAIL: item %d/%d (%d chars) %s — zero vector",
+                        idx,
+                        len(texts),
+                        len(text),
+                        type(exc).__name__,
+                    )
+                    return np.zeros(dim, dtype=np.float32)
+
+        results = await asyncio.gather(*(_one(t, i) for i, t in enumerate(texts)))
+        out.extend(results)
 
     async def _embed_with_chunking(self, text: str) -> np.ndarray:
         """Embed a single text, chunking if it exceeds server capacity.
 
         Returns L2-normalized vector regardless of path (short or chunked).
+        Raises ``httpx.HTTPError`` or ``ValueError`` on unrecoverable failure.
         """
         if len(text) <= _MAX_SINGLE_CHARS:
             resp = await self._client.post(
@@ -166,7 +236,10 @@ class HttpEmbedClient:
                 json={"input": [text], "model": "default"},
             )
             resp.raise_for_status()
-            vec = np.array(resp.json()["data"][0]["embedding"], dtype=np.float32)
+            data = resp.json().get("data")
+            if not data or "embedding" not in data[0]:
+                raise ValueError(f"Malformed embed response for text len={len(text)}")
+            vec = np.array(data[0]["embedding"], dtype=np.float32)
             result: np.ndarray = _normalize(vec.reshape(1, -1))[0]
             return result
         chunks = chunk_page(text, max_chars=_MAX_SINGLE_CHARS)
@@ -187,17 +260,15 @@ class HttpEmbedClient:
         Long queries are chunked and composed via position-weighted mean
         rather than truncated, preserving full semantic content.
         """
-        instruct = (
-            instruction
-            or "Given a web search query, retrieve relevant passages that answer the query"
-        )
-        prompt = f"Instruct: {instruct}\nQuery: {text}"
+        prompt = format_query_prompt(text, instruction or QUERY_INSTRUCTION_DEFAULT)
         if len(prompt) <= _MAX_SINGLE_CHARS:
-            return await self.embed_single(prompt)
+            batch = await self.embed_batch([prompt])
+            return batch[0]
         return await self._embed_with_chunking(prompt)
 
     async def close(self) -> None:
-        await self._client.aclose()
+        for client in self._clients:
+            await client.aclose()
 
 
 def _normalize(matrix: np.ndarray) -> np.ndarray:

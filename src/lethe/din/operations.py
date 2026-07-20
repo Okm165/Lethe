@@ -44,11 +44,6 @@ class UpdateOp:
     result_summary: str = ""
     embed_text: str = ""
 
-    @property
-    def marks_done(self) -> bool:
-        """True when result_summary has non-whitespace content."""
-        return bool(self.result_summary.strip())
-
 
 @dataclass(frozen=True, slots=True)
 class EvidenceOp:
@@ -126,6 +121,8 @@ class SynthesizeOp:
             raise ValueError("SYNTHESIZE requires non-empty summary")
         if len(self.evidence_short_ids) < 2:
             raise ValueError("SYNTHESIZE requires at least 2 evidence IDs")
+        if len(set(self.evidence_short_ids)) != len(self.evidence_short_ids):
+            raise ValueError("SYNTHESIZE evidence IDs must be unique")
 
 
 DINOperation = (
@@ -164,8 +161,3 @@ class ParseResult:
 
     operations: tuple[DINOperation, ...]
     diagnostics: tuple[DINDiagnostic, ...]
-
-    @property
-    def is_clean(self) -> bool:
-        """True when operations were produced and no errors remain."""
-        return bool(self.operations) and not self.diagnostics

@@ -11,6 +11,7 @@ dependencies = [
     "httpx>=0.28,<1",
     "socksio>=1.0,<2",
     "numpy>=2.4,<3",
+    "scipy>=1.15,<2",
     "pydantic>=2.13,<3",
     "starlette>=1.1,<2",
     "uvicorn>=0.48,<1",
@@ -65,10 +66,6 @@ reportUnknownVariableType = "warning"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-markers = [
-    "integration: requires external services (Neo4j, llama.cpp)",
-    "llm: requires running LLM server",
-]
 asyncio_mode = "auto"
 
 [dependency-groups]

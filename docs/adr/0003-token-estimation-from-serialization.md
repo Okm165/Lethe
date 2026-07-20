@@ -1,0 +1,3 @@
+# Token estimation derived from actual serialization
+
+CandidateNode.estimated_tokens computes `len(node.serialize_context(verbosity)) // 3` instead of maintaining a separate char-counting model. The previous approach had ~50 lines of manual character estimation (`_estimated_content_chars`, `serialization_overhead_chars`) that had to mirror `serialize_context` exactly — the docstring itself warned "Must track serialize_context output closely." Deriving from actual serialization eliminates this coupling at the cost of one string allocation per candidate per knapsack evaluation. The knapsack processes O(100) candidates with O(1) verbosity attempts each, making this negligible compared to the NLI HTTP calls and embedding computations in the same iteration.

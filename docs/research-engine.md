@@ -131,7 +131,7 @@ consumed directly by the convergence step and is not stored per page.
 
 ## Termination
 
-Research uses its own $\psi$ with threshold **0.7** (vs. agent loop's **0.55**),
+Research uses its own $\psi$ with threshold **0.7** (vs. agent loop's **0.82**),
 reflecting that web exploration should run longer before declaring exhaustion:
 
 $$\psi = 1 - (1 - \text{budget\_term}) \cdot (1 - \text{plateau})$$

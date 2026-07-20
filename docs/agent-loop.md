@@ -43,32 +43,32 @@ The orchestrator queries Neo4j for all tasks in PENDING status whose dependencie
 
 ### Step 2 --- Task Selection
 
-Each ready task is scored through a multi-factor pipeline (using signals from the *previous* iteration). The scoring uses [`soft_gate`](embedding-algebra.md#smooth-numeric-primitives) throughout --- a tanh sigmoid that smoothly transitions from 0 to 1 around a threshold, replacing all boolean cutoffs with differentiable gates:
+Each ready task is scored through a multi-factor pipeline (using signals from the *previous* iteration):
 
 1. **Warp** --- The task embedding is warped toward unexplored goal dimensions
    via [geodesic interpolation](embedding-algebra.md#warp-toward-goal),
    controlled by budget pressure and the previous iteration's gap direction.
 
-2. **Goal alignment + lift** --- Cosine similarity of the warped embedding against the
-   goal query embedding, plus a floor lift that prevents near-zero GA from
-   eliminating valid tasks: `lift = (1 - soft_gate(GA, floor)) * floor`.
+2. **Goal alignment** --- Cosine similarity of the warped embedding against the
+   goal query embedding, mapped to \[0,1\] via `normalize_cosine`.
 
-3. **Evidence deficit** --- `smooth_max(1 - SVD_coverage, 0.01)` multiplies
-   the lifted GA. Tasks with insufficient evidence score higher. The
-   `smooth_max` with 0.01 prevents zero-deficit degeneracy when all tasks
+3. **Evidence deficit** --- Applied as `0.05 + 0.95 × deficit` where
+   `deficit = 1 − SVD_coverage_topk`. Tasks with insufficient evidence score
+   higher. The 0.05 floor prevents zero-deficit degeneracy when all tasks
    are well-covered.
 
-4. **Ranking** --- `TaskNode.selection_score()` combines these factors:
+4. **Ranking** --- `_rank_tasks()` in `loop/iterate.py` combines these factors:
 
-$$\text{score}(t) = \text{effective\_GA}(t) \times (1 + w_{\text{depth}}(t)) \times \frac{1}{\sqrt{1 + n_{\text{selected}}(t)}}$$
+$$\text{score}(t) = (\text{GA}(t) + \epsilon) \times w_{\text{depth}}(t) \times \frac{1}{\sqrt{1 + n_{\text{productive}}(t)}}$$
 
-where $w_{\text{depth}} = 1/(1+\text{depth})$ from BFS root distance, and
-$n_{\text{selected}}$ only increments when the task produces at least one
+where $\epsilon = 0.01$ (`_TASK_GA_FLOOR`) ensures diminishing returns applies even
+when all GAs are zero, $w_{\text{depth}} = 1/(1+\text{depth})$ from BFS root distance, and
+$n_{\text{productive}}$ only increments when the task produces at least one
 applied operation. The selected task is marked ACTIVE before context expansion.
 
 ### Step 3 --- SIMILAR_TO Sync
 
-Before PPR expansion, [`sync_similar_edges`](graph-memory.md#similar_to-synchronization) runs on all embedded nodes. This ensures the semantic graph reflects evidence ingested during the previous iteration, so that PPR can traverse freshly created cross-topic links. The sync is intentionally placed after task selection (which does not depend on SIMILAR_TO) and before context expansion (which does).
+Before PPR expansion, the SIMILAR_TO sync pipeline runs in three phases: `prepare_similar_sync` (read graph state), `enrich_plan_with_nli` (classify edge pairs via DeBERTa, outside any Neo4j lock), and `commit_similar_sync` (write enriched edges). A fourth phase, `refine_strengths_nli`, modulates evidence strength based on NLI corroboration — evidence corroborated by independent sources receives a smooth boost. This ensures the semantic graph reflects evidence ingested during the previous iteration, so that PPR can traverse freshly created cross-topic links with NLI-informed weights. The sync is intentionally placed after task selection (which does not depend on SIMILAR_TO) and before context expansion (which does).
 
 ### Step 4 --- Context Expansion
 
@@ -120,8 +120,8 @@ Then `adjust_thinking_budget` reduces the base under pressure:
 
 $$\text{final} = \max(\text{min\_tok},\ \text{base} - \text{pressure} \times (\text{base} - \text{min\_tok}))$$
 
-Early iterations with high novelty receive budgets near `max_tokens` (28672).
-Late iterations under heavy pressure receive budgets near `min_tokens` (8192),
+Early iterations with high novelty receive budgets near `max_tokens` (12288).
+Late iterations under heavy pressure receive budgets near `min_tokens` (6144),
 encouraging terse synthesis over expansive exploration.
 
 **Failure recovery:** If the LLM call fails entirely (HTTP error, timeout, or unrecoverable response error), the selected task is reverted to PENDING status and the iteration still counts as completed. The next iteration will re-select from the ready set --- possibly choosing the same task with fresh context, or a different one if the ranking has shifted.
@@ -175,11 +175,11 @@ The iteration cycle above produces signals; the budget manager consumes them to 
 
 ### Resource Progress
 
-Three resource dimensions contribute to a smooth maximum:
+Two resource dimensions contribute via bottleneck maximum:
 
-$$r = \text{clamp}_{01}\!\left(\left(r_{\text{iter}}^p + r_{\text{token}}^p + r_{\text{clock}}^p\right)^{1/p}\right), \quad p = 8$$
+$$r = \text{clamp}_{01}\!\bigl(\max(r_{\text{iter}},\, r_{\text{clock}})\bigr)$$
 
-The Lp-norm with \(p=8\) approximates a hard maximum while remaining C-infinity differentiable. Error vs. true max is less than 0.09 for inputs in \([0,1]\). Whichever resource is most depleted dominates, and gradient discontinuities at resource crossover points are eliminated.
+Whichever resource is most depleted dominates. Tokens are tracked (`record_tokens`) but do not feed resource progress — with thinking-mode models, token consumption varies too much between iterations to give stable pressure. Token budgets operate via the thinking budget reduction path instead.
 
 ### Accelerated Progress
 
@@ -205,21 +205,26 @@ with $\alpha = 4.0$ from `TerminationConfig.budget_alpha`. Pressure grows sub-li
 The unified termination potential combines convergence signals with resource
 pressure:
 
-$$\psi = 1 - (1 - \text{conv\_signal}) \cdot (1 - \text{pressure\_urgency} \cdot \text{iter\_readiness})$$
+$$\psi = 1 - (1 - \text{conv\_signal}) \cdot (1 - \text{effective\_pressure})$$
 
-where:
+where $\text{effective\_pressure}$ is pressure urgency attenuated by a quality gate that ensures convergence quality must be present before pressure alone can trigger termination:
+
+$$\text{effective\_pressure} = \text{pressure\_urgency} \cdot \text{iter\_readiness} \cdot (0.3 + 0.7 \cdot \text{quality\_gate})$$
+
+$$\text{quality\_gate} = \text{soft\_gate}(\text{convergence} \cdot \text{plateau},\ 0.10,\ T{=}15)$$
+
+The quality gate smoothly attenuates pressure when convergence quality ($\text{convergence} \times \text{plateau}$) is low, preventing premature termination from time pressure alone. When quality is high ($> 0.15$), pressure operates at near-full strength. Other terms:
+
 
 - **conv_signal** = convergence score $\times$ plateau indicator $\times$ iter\_readiness
 - **iter_readiness** = $\text{soft\_gate}(\text{iterations}, \text{min\_iters} - 0.5,\ T{=}4)$ --- ramps from 0 to 1 as iterations approach the minimum threshold
-- **pressure_urgency** = $\text{clamp}_{01}(\text{smooth\_max}(\text{soft\_gate}(\text{pressure}, 0.85,\ T{=}8), \text{soft\_gate}(\text{resource\_progress}, 0.95,\ T{=}12)))$
+- **pressure_urgency** = $\text{clamp}_{01}(\max(\text{soft\_gate}(\text{pressure}, 0.85,\ T{=}8),\ \text{soft\_gate}(\text{resource\_progress}, 0.95,\ T{=}12)))$
 
-Termination occurs when $\psi > \text{threshold}$ (default 0.55). The
-complement-product form ensures that *either* strong convergence *or* heavy
-pressure can trigger termination, but neither alone at moderate levels.
+Termination occurs when $\psi > \text{threshold}$ (default 0.82). The complement-product form with quality gating ensures that strong convergence triggers termination naturally, while pressure alone can only trigger termination when convergence quality is already moderate.
 
 ### Hard Limits
 
-Safety nets at 1.2x the configured budget cap both token consumption and wall-clock time. The root task reaching DONE status triggers immediate termination (the LLM explicitly marked the goal as complete). If no tasks remain in PENDING or ACTIVE status (`no_ready_tasks`), the loop exits --- preventing stalls when all tasks are completed or failed without the root being explicitly marked DONE.
+A 2.0x OOM safety cap on wall-clock time provides a hard stop for catastrophic runaway. The root task reaching DONE status triggers immediate termination (the LLM explicitly marked the goal as complete). If no tasks remain in PENDING or ACTIVE status (`no_ready_tasks`), the loop exits --- preventing stalls when all tasks are completed or failed without the root being explicitly marked DONE.
 
 ### Budget Check Positioning
 
@@ -227,13 +232,13 @@ The termination check runs at the **start of each iteration**, before task selec
 
 ### Zero-Yield Tracking
 
-Consecutive iterations where tool calls return no new evidence boost the convergence score via $\text{soft\_gate}(\text{zero\_yield\_count}, 1.0, T\!=\!4)$. This prevents infinite loops where the agent repeatedly calls tools that return nothing. The boost is multiplicative with the complement: $\text{boosted} = \text{score} + \text{boost} \cdot (1 - \text{score})$.
+Consecutive iterations where tool calls return no new evidence boost the convergence score via an additive term: $\text{boosted} = \text{clamp}_{01}(\text{score} + 0.08 \times n_{\text{consecutive}})$. This prevents infinite search loops. The boost is small per iteration but accumulates: after 3 consecutive zero-yield iterations the boost reaches 0.24, meaningfully accelerating termination pressure.
 
 ---
 
-## Session Context
+## Session Dependencies
 
-The `SessionContext` dataclass carries all shared state through the iteration
+The `SessionDeps` dataclass carries all shared state through the iteration
 cycle:
 
 | Field | Type | Role |
@@ -246,7 +251,6 @@ cycle:
 | `root_task_id` | `NodeId` | Root task node identifier |
 | `goal_query_emb` | `np.ndarray` | Goal embedded with query prefix |
 | `goal_doc_emb` | `np.ndarray` | Goal embedded with document prefix |
-| _(removed)_ | | Tool hints now derived from static `TOOL_DEFS` |
 | `idempotency` | `IdempotencyStore` | Semantic query deduplication for tool calls |
 | `research_engine` | `ResearchEngine` | Web research coordinator |
 | `session_pressure` | `float` | Current budget pressure (updated each iteration) |

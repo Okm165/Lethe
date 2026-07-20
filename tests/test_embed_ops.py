@@ -17,13 +17,13 @@ from lethe.embed.signals import (
     SignalInputs,
     compute_iteration_signals,
 )
-from lethe.embed.smooth import budget_horizon, smooth_max
+from lethe.embed.smooth import budget_horizon
 from lethe.embed.spectral import (
     compute_evidence_svd,
     convergence_score,
     warp_toward_goal,
 )
-from lethe.embed.static_ops import goal_alignment
+from lethe.embed.static_ops import cosine_similarity, goal_alignment
 
 
 def _sphere_log(base: np.ndarray, target: np.ndarray) -> np.ndarray:
@@ -49,7 +49,17 @@ class TestVectorOperations:
 
     def test_goal_alignment_anti(self) -> None:
         v = _unit_vec(4)
-        assert goal_alignment(v, -v) == pytest.approx(-1.0, abs=1e-5)
+        assert cosine_similarity(v, -v) == pytest.approx(-1.0, abs=1e-5)
+        assert goal_alignment(v, -v) == pytest.approx(0.0, abs=1e-5)
+
+    def test_goal_alignment_parallel(self) -> None:
+        v = _unit_vec(4)
+        assert goal_alignment(v, v) == pytest.approx(1.0, abs=1e-5)
+
+    def test_goal_alignment_orthogonal(self) -> None:
+        a = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float32)
+        b = np.array([0.0, 1.0, 0.0, 0.0], dtype=np.float32)
+        assert goal_alignment(a, b) == pytest.approx(0.5, abs=1e-5)
 
     def test_novelty_spectrum(self) -> None:
         v = _unit_vec(4)
@@ -104,15 +114,7 @@ class TestBatchStrengths:
 
 
 class TestSmoothPrimitives:
-    """smooth_max correctness."""
-
-    def test_smooth_max_approximates_max(self) -> None:
-        assert smooth_max(0.3, 0.7) == pytest.approx(0.7, abs=0.02)
-        assert smooth_max(0.9, 0.1) == pytest.approx(0.9, abs=0.02)
-        assert smooth_max(0.5, 0.5) == pytest.approx(0.5, abs=0.02)
-
-    def test_smooth_max_symmetric(self) -> None:
-        assert smooth_max(0.2, 0.8) == pytest.approx(smooth_max(0.8, 0.2))
+    """Smooth numeric primitive correctness."""
 
     def test_soft_gate_vec_matches_scalar(self) -> None:
         """soft_gate_vec must produce identical results to scalar soft_gate."""
@@ -140,11 +142,11 @@ class TestSpectral:
         for a, b in zip(vals[:-1], vals[1:], strict=True):
             assert a <= b + 1e-12
 
-    def test_budget_horizon_zero_alpha_degrades_to_linear(self) -> None:
-        """alpha=0 should give near-linear c(t)≈t (branchless)."""
-        assert budget_horizon(0.5, alpha=0.0) == pytest.approx(0.5, abs=0.05)
-        assert budget_horizon(0.0, alpha=0.0) == pytest.approx(0.0, abs=0.01)
-        assert budget_horizon(1.0, alpha=0.0) == pytest.approx(1.0, abs=0.01)
+    def test_budget_horizon_small_alpha_near_linear(self) -> None:
+        """Small alpha should give near-linear c(t) ~ t."""
+        assert budget_horizon(0.5, alpha=0.01) == pytest.approx(0.5, abs=0.05)
+        assert budget_horizon(0.0, alpha=0.01) == pytest.approx(0.0, abs=0.01)
+        assert budget_horizon(1.0, alpha=0.01) == pytest.approx(1.0, abs=0.01)
 
     def test_sphere_log_tangent_orthogonal(self) -> None:
         base = np.array([1.0, 0.0, 0.0, 0.0], dtype=np.float64)
@@ -239,7 +241,13 @@ class TestGAScaleConsistency:
     """Task GA and evidence GA use the same affine [−1,1]→[0,1] map."""
 
     def test_identical_vectors_produce_same_ga(self) -> None:
-        """When task and evidence are the same vector, their GA must match."""
+        """When task and evidence are the same vector, their GA must match.
+
+        Final GA = ga_conf × ga_peak where ga_conf = 1 - exp(-n_ev).
+        With 1 evidence node, ga_conf ≈ 0.632.
+        """
+        import math
+
         dim = 8
         v = _unit_vec(dim, 0)
         goal = _unit_vec(dim, 1)
@@ -254,7 +262,9 @@ class TestGAScaleConsistency:
         sig = compute_iteration_signals(inp, INITIAL_SIGNALS)
         raw_cos = float(np.dot(v, goal) / (np.linalg.norm(v) * np.linalg.norm(goal)))
         affine_ga = 0.5 * (1.0 + raw_cos)
-        assert sig.goal_alignment == pytest.approx(affine_ga, abs=0.15)
+        ga_conf = 1.0 - math.exp(-1.0)
+        expected_ga = ga_conf * affine_ga
+        assert sig.goal_alignment == pytest.approx(expected_ga, abs=0.05)
 
     def test_anti_aligned_task_maps_to_low_ga(self) -> None:
         """Anti-aligned task should map to ~0 via affine, not negative."""

@@ -1,37 +1,59 @@
-"""Content fetch orchestrator — CloakBrowser (Tor) with clearnet HTTP fallback.
+"""Content fetch orchestrator.
 
-Primary path: CloakBrowser over Tor handles JS-rendered pages with full
-stealth (Cloudflare bypass, fingerprint resistance). Fallback: direct
-clearnet HTTP + Trafilatura for sites that block Tor exit nodes but serve
-static/SSR HTML (medium.com, etherscan.io, blockworks.co, etc.).
-
-The fallback dramatically increases URL yield — Tor-hostile sites are
-often the highest-quality research sources (crypto news, analytics,
-block explorers). Without it, ~40% of discovered URLs return empty.
+Primary path: CloakBrowser handles JS-rendered pages with stealth
+(Cloudflare bypass, fingerprint resistance). Fallback: HTTP via
+Trafilatura extraction for pages where the browser render fails
+(timeouts, render errors). An optional SOCKS proxy can be configured
+for either path via ``LETHE_PROXY_URL``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
+import re
 from typing import TYPE_CHECKING, Final
 
 import httpx
 
-from lethe.drivers.browser import PageKind
-from lethe.search.adapters import EMPTY_FETCH, FetchResult
+from lethe.drivers.browser import PageKind, proxy_url_for_domain
+from lethe.search.adapters import EMPTY_FETCH, FetchResult, normalize_domain
 from lethe.search.adapters import html as html_adapter
 from lethe.search.adapters import pdf as pdf_adapter
 from lethe.search.adapters import video as video_adapter
 
 if TYPE_CHECKING:
-    from lethe.drivers.browser import BrowserClient, RenderedPage
+    from lethe.drivers.browser import BrowserPool, RenderedPage
     from lethe.drivers.stt import STTClient
 
 log = logging.getLogger(__name__)
 
-_CLEARNET_MAX_BODY: Final[int] = 5 * 1024 * 1024
-_CLEARNET_HEADERS: Final[dict[str, str]] = {
+_FALLBACK_MAX_BODY: Final[int] = 5 * 1024 * 1024
+_FALLBACK_MAX_PDF: Final[int] = 10 * 1024 * 1024
+
+_GITHUB_BLOB_RE = re.compile(
+    r"^(https?://github\.com/[^/]+/[^/]+/)blob/(.+)$",
+    re.IGNORECASE,
+)
+
+
+def _rewrite_github_blob(url: str) -> str:
+    """Convert GitHub blob viewer URLs to raw download URLs.
+
+    GitHub blob pages serve HTML (the web UI viewer), not the file
+    content. For PDFs and other binary files this causes parse failures.
+    Rewriting blob/ → raw/ produces a direct download URL.
+    """
+    m = _GITHUB_BLOB_RE.match(url)
+    if m:
+        raw_url = f"{m.group(1)}raw/{m.group(2)}"
+        log.info("GITHUB_BLOB_REWRITE: %s → %s", url[:100], raw_url[:100])
+        return raw_url
+    return url
+
+
+_FALLBACK_HEADERS: Final[dict[str, str]] = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
         "AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -43,53 +65,74 @@ _CLEARNET_HEADERS: Final[dict[str, str]] = {
 
 
 class BoundedCrawlProvider:
-    """Orchestrates content extraction with Tor-first, clearnet-fallback strategy.
+    """Orchestrates content extraction with browser + HTTP fallback.
 
-    ``fetch_one()`` tries CloakBrowser (Tor) first. On failure (403, timeout,
-    render error), retries via direct clearnet HTTP + Trafilatura extraction.
-    Concurrency on the clearnet path is bounded by a separate semaphore.
+    ``fetch_one()`` tries CloakBrowser first. On failure (403, timeout,
+    render error), retries via HTTP + Trafilatura extraction. An optional
+    proxy (``proxy_url``) routes fallback traffic through SOCKS if set.
     """
 
     def __init__(
         self,
-        browser: BrowserClient,
+        browser: BrowserPool,
         stt: STTClient,
         *,
         page_timeout_ms: int = 30_000,
         stt_max_duration_s: int = 600,
-        clearnet_concurrency: int = 12,
+        fallback_concurrency: int = 12,
+        proxy_urls: list[str] | None = None,
     ) -> None:
         self._browser = browser
         self._stt = stt
         self._page_timeout_ms = page_timeout_ms
         self._stt_max_duration_s = stt_max_duration_s
-        self._clearnet_sem = asyncio.Semaphore(clearnet_concurrency)
-        self._clearnet_client = httpx.AsyncClient(
-            headers=_CLEARNET_HEADERS,
-            follow_redirects=True,
-            timeout=page_timeout_ms / 1000.0,
-            limits=httpx.Limits(max_connections=clearnet_concurrency, max_keepalive_connections=8),
-        )
+        self._fallback_sem = asyncio.Semaphore(fallback_concurrency)
+        self._proxy_pool: tuple[str, ...] = tuple(proxy_urls) if proxy_urls else ()
+        self._proxy_counter = itertools.count()
+        self._fallback_timeout = page_timeout_ms / 1000.0
+        if self._proxy_pool:
+            log.info(
+                "CRAWLER_INIT: fallback via %d proxy(ies): %s",
+                len(self._proxy_pool),
+                ", ".join(p[:40] for p in self._proxy_pool),
+            )
+        else:
+            log.info("CRAWLER_INIT: fallback HTTP is direct (no proxy)")
 
     async def fetch_one(self, url: str) -> FetchResult:
-        """Fetch and extract a URL. Tor first, clearnet fallback on failure."""
+        """Fetch and extract a URL with wall-clock cap.
+
+        Browser render first, HTTP fallback on failure. Total per-URL
+        time capped to prevent PyAV/STT/Tor stalls from burning minutes.
+        """
+        wall_clock_s = self._page_timeout_ms / 1000.0 + 90.0
+        try:
+            return await asyncio.wait_for(self._fetch_one_inner(url), timeout=wall_clock_s)
+        except TimeoutError:
+            log.warning("FETCH_WALL_TIMEOUT: url=%s cap=%.0fs", url[:80], wall_clock_s)
+            return EMPTY_FETCH
+
+    async def _fetch_one_inner(self, url: str) -> FetchResult:
+        url = _rewrite_github_blob(url)
         rendered = await self._browser.render(url, timeout_ms=self._page_timeout_ms)
         if rendered:
             try:
                 result = await self._extract(url, rendered)
-                if not result.is_empty:
+                if result.chunks:
                     return result
             except (OSError, ValueError) as exc:
                 msg = str(exc).split("\n", 1)[0][:100]
-                log.debug(
+                log.warning(
                     "ADAPTER_FAIL: url=%s kind=%s %s(%s)",
                     url[:80],
                     rendered.kind.value,
                     type(exc).__name__,
                     msg,
                 )
+        else:
+            log.warning("RENDER_EMPTY: url=%s — browser returned nothing", url[:80])
 
-        return await self._fetch_clearnet(url)
+        return await self._fetch_fallback(url)
 
     async def _extract(self, url: str, rendered: RenderedPage) -> FetchResult:
         """Route rendered page to content adapter. Async for STT I/O.
@@ -100,19 +143,26 @@ class BoundedCrawlProvider:
         """
         if rendered.kind == PageKind.PDF:
             result = pdf_adapter.process_pdf(url, rendered.pdf_bytes)
-            return result if not result.is_empty else EMPTY_FETCH
+            return result if result.chunks else EMPTY_FETCH
 
         if rendered.kind == PageKind.VIDEO and rendered.media_bytes:
-            wav = await asyncio.to_thread(
-                video_adapter.to_whisper_wav,
-                rendered.media_bytes,
-                max_duration_s=self._stt_max_duration_s,
-            )
+            try:
+                wav = await asyncio.wait_for(
+                    asyncio.to_thread(
+                        video_adapter.to_whisper_wav,
+                        rendered.media_bytes,
+                        max_duration_s=self._stt_max_duration_s,
+                    ),
+                    timeout=45.0,
+                )
+            except TimeoutError:
+                log.warning("PYAV_TIMEOUT: url=%s media=%d", url[:80], len(rendered.media_bytes))
+                wav = None
             if wav:
                 segments = await self._stt.transcribe(wav)
                 if segments:
                     result = video_adapter.process_video(url, segments, rendered.html)
-                    if not result.is_empty:
+                    if result.chunks:
                         return result
                     log.debug("VIDEO_EMPTY_RESULT: url=%s segments=%d", url[:120], len(segments))
                 else:
@@ -128,24 +178,40 @@ class BoundedCrawlProvider:
                     len(rendered.media_bytes),
                 )
         result = html_adapter.process_page(url, rendered.html)
-        if result.is_empty:
+        if not result.chunks:
             log.debug("EXTRACT_EMPTY: url=%s html_len=%d", url[:120], len(rendered.html))
         return result
 
-    async def _fetch_clearnet(self, url: str) -> FetchResult:
-        """Direct clearnet HTTP fetch + Trafilatura extraction.
+    def _next_proxy(self) -> str:
+        """Round-robin proxy from the pool. Empty string when no proxies."""
+        if not self._proxy_pool:
+            return ""
+        return self._proxy_pool[next(self._proxy_counter) % len(self._proxy_pool)]
 
-        Bypasses Tor entirely — used as fallback when CloakBrowser fails
-        (403 from Tor-hostile sites, timeouts, render errors). Most
-        high-quality research sources (medium.com, etherscan.io, crypto
-        news) serve SSR HTML that Trafilatura extracts perfectly.
+    async def _fetch_fallback(self, url: str) -> FetchResult:
+        """Fallback HTTP fetch + Trafilatura extraction.
+
+        When proxies are configured, round-robins across the pool with
+        per-domain isolation via IsolateSOCKSAuth — distributes fallback
+        traffic across all Tor instances instead of saturating one.
         """
-        async with self._clearnet_sem:
+        url = _rewrite_github_blob(url)
+        domain = normalize_domain(url)
+        base_proxy = self._next_proxy()
+        proxy = proxy_url_for_domain(base_proxy, domain) if base_proxy else None
+        async with self._fallback_sem:
             try:
-                resp = await self._clearnet_client.get(url)
+                async with httpx.AsyncClient(
+                    headers=_FALLBACK_HEADERS,
+                    follow_redirects=True,
+                    timeout=self._fallback_timeout,
+                    limits=httpx.Limits(max_connections=2, max_keepalive_connections=1),
+                    proxy=proxy,
+                ) as client:
+                    resp = await client.get(url)
             except (httpx.HTTPError, OSError) as exc:
-                log.debug(
-                    "CLEARNET_FAIL: url=%s %s(%s)",
+                log.warning(
+                    "FALLBACK_FAIL: url=%s %s(%s)",
                     url[:80],
                     type(exc).__name__,
                     str(exc)[:80],
@@ -153,16 +219,37 @@ class BoundedCrawlProvider:
                 return EMPTY_FETCH
 
         if resp.status_code >= 400:
-            log.debug("CLEARNET_HTTP_%d: url=%s", resp.status_code, url[:100])
+            if resp.status_code == 403:
+                log.warning("FALLBACK_HTTP_403: url=%s", url[:100])
+            else:
+                log.debug("FALLBACK_HTTP_%d: url=%s", resp.status_code, url[:100])
+            return EMPTY_FETCH
+
+        body_size = len(resp.content)
+        if body_size > _FALLBACK_MAX_BODY:
+            log.debug(
+                "FALLBACK_TOO_LARGE: url=%s size=%d limit=%d",
+                url[:80],
+                body_size,
+                _FALLBACK_MAX_BODY,
+            )
             return EMPTY_FETCH
 
         ct = resp.headers.get("content-type", "")
         if "pdf" in ct or url.lower().endswith(".pdf"):
             pdf_bytes = resp.content
+            if len(pdf_bytes) > _FALLBACK_MAX_PDF:
+                log.debug(
+                    "FALLBACK_PDF_TOO_LARGE: url=%s size=%d limit=%d",
+                    url[:80],
+                    len(pdf_bytes),
+                    _FALLBACK_MAX_PDF,
+                )
+                return EMPTY_FETCH
             if pdf_bytes:
                 result = pdf_adapter.process_pdf(url, pdf_bytes)
-                if not result.is_empty:
-                    log.info("CLEARNET_PDF_OK: url=%s chunks=%d", url[:100], len(result.chunks))
+                if result.chunks:
+                    log.info("FALLBACK_PDF_OK: url=%s chunks=%d", url[:100], len(result.chunks))
                     return result
             return EMPTY_FETCH
 
@@ -171,13 +258,9 @@ class BoundedCrawlProvider:
             return EMPTY_FETCH
 
         result = html_adapter.process_page(url, html)
-        if result.is_empty:
-            log.debug("CLEARNET_EXTRACT_EMPTY: url=%s", url[:80])
+        if not result.chunks:
+            log.debug("FALLBACK_EXTRACT_EMPTY: url=%s", url[:80])
             return EMPTY_FETCH
 
-        log.info("CLEARNET_OK: url=%s chunks=%d", url[:100], len(result.chunks))
+        log.info("FALLBACK_OK: url=%s chunks=%d", url[:100], len(result.chunks))
         return result
-
-    async def close(self) -> None:
-        """Release clearnet HTTP client resources."""
-        await self._clearnet_client.aclose()

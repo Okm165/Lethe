@@ -14,7 +14,8 @@ from lethe.llm.client import (
     LLMResponse,
     LLMResponseError,
     compute_thinking_budget,
-    parse_llm_json,
+    parse_reasoning_response,
+    parse_text_response,
     split_think_tags,
 )
 
@@ -62,7 +63,7 @@ class TestParseLLMJson:
         }
 
     def test_valid_response_and_tokens(self) -> None:
-        resp = parse_llm_json(self._valid_response(), enable_thinking=False)
+        resp = parse_text_response(self._valid_response())
         assert isinstance(resp, LLMResponse)
         assert resp.response_text == '{"operations":[]}'
         assert resp.prompt_tokens == 100
@@ -70,20 +71,20 @@ class TestParseLLMJson:
 
     def test_invalid_inputs_rejected(self) -> None:
         with pytest.raises(LLMResponseError, match="expected dict"):
-            parse_llm_json("not a dict", enable_thinking=False)
+            parse_text_response("not a dict")
         with pytest.raises(LLMResponseError, match="no choices"):
-            parse_llm_json({"choices": []}, enable_thinking=False)
+            parse_text_response({"choices": []})
 
     def test_think_block_and_reasoning_content_fallback(self) -> None:
         data = self._valid_response('<think>reason</think>{"operations":[]}')
-        resp = parse_llm_json(data, enable_thinking=True)
+        resp = parse_reasoning_response(data)
         assert '{"operations":[]}' in resp.response_text
 
         fallback: dict[str, object] = {
             "choices": [{"message": {"content": "", "reasoning_content": '{"operations":[]}'}}],
             "usage": {},
         }
-        assert parse_llm_json(fallback, enable_thinking=False).response_text == '{"operations":[]}'
+        assert parse_text_response(fallback).response_text == '{"operations":[]}'
 
 
 def _snap(*ids: str) -> GraphSnapshot:
@@ -108,9 +109,8 @@ class TestFixtureStructuredRepair:
         result = await client.complete_structured(
             "system", "user", 1024, functools.partial(parse, snapshot=snap)
         )
-        assert result.parse_result.is_clean
+        assert result.parse_result.operations and not result.parse_result.diagnostics
         assert result.attempts == 1
-        assert not result.repaired
         assert isinstance(result.parse_result.operations[0], CreateOp)
         assert result.parse_result.operations[0].embed_text == "Research topic"
 
@@ -139,7 +139,7 @@ class TestInvalidEscapeRecovery:
 
 
 class TestJsonExtractionRecovery:
-    """_extract_response recovers truncated/wrapped JSON when enable_thinking=True."""
+    """parse_reasoning_response recovers truncated/wrapped JSON."""
 
     def test_truncated_response_closes_braces(self) -> None:
         truncated = '{"operations":[{"op":"continue","note":"thinking'
@@ -147,7 +147,7 @@ class TestJsonExtractionRecovery:
             "choices": [{"message": {"content": truncated, "reasoning_content": ""}}],
             "usage": {"prompt_tokens": 100, "completion_tokens": 50},
         }
-        resp = parse_llm_json(data, enable_thinking=True)
+        resp = parse_reasoning_response(data)
         assert resp.response_text.count("{") == resp.response_text.count("}")
         assert resp.response_text.count("[") == resp.response_text.count("]")
 
@@ -157,7 +157,7 @@ class TestJsonExtractionRecovery:
             "choices": [{"message": {"content": content, "reasoning_content": ""}}],
             "usage": {"prompt_tokens": 50, "completion_tokens": 30},
         }
-        resp = parse_llm_json(data, enable_thinking=True)
+        resp = parse_reasoning_response(data)
         assert resp.response_text.startswith("{")
         assert resp.response_text.endswith("}")
 
@@ -167,7 +167,7 @@ class TestJsonExtractionRecovery:
             "choices": [{"message": {"content": content, "reasoning_content": ""}}],
             "usage": {"prompt_tokens": 50, "completion_tokens": 30},
         }
-        resp = parse_llm_json(data, enable_thinking=True)
+        resp = parse_reasoning_response(data)
         assert "fenced" in resp.response_text
         assert "```" not in resp.response_text
 

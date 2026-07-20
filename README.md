@@ -16,7 +16,7 @@ Neo4j is the single source of truth --- working memory (tasks), episodic memory 
 
 **LLM reasons, orchestrator computes.** The LLM never sees budget counters, convergence scores, or similarity thresholds. The embedding algebra behind a single `compute_iteration_signals()` interface drives all numeric decisions deterministically.
 
-**Continuous control surfaces.** No boolean gates. Budget pressure follows an exponential horizon curve. Convergence is a weighted blend of five continuous signals. Exploration-to-exploitation emerges from geodesic computations on the unit hypersphere.
+**Continuous control surfaces.** No boolean gates. Budget pressure follows an exponential horizon curve. Convergence is a weighted blend of three continuous signals (goal alignment, stability, reconstruction error). Exploration-to-exploitation emerges from geodesic computations on the unit hypersphere.
 
 **Submodular context packing.** Each iteration, Personalized PageRank expands candidates from the task graph, then a greedy knapsack with incremental Marginal Information Gain and AdaGReS redundancy scaling packs evidence into the token budget with a 0.632-approximation guarantee (Lin and Bilmes, NAACL 2010).
 
@@ -101,7 +101,7 @@ make fix      # auto-format + auto-fix
 | **Research** | LLM decides what to search | Zero-LLM research engine with GA scoring and spectral convergence |
 | **Memory** | Chat history or flat vector store | Neo4j graph with structural + semantic edges |
 | **Context** | Fixed retrieval or full history | Submodular knapsack with PPR expansion per iteration |
-| **Termination** | Fixed iteration count or LLM self-report | Continuous convergence from 5 spectral/temporal signals |
+| **Termination** | Fixed iteration count or LLM self-report | Continuous convergence from 3-signal weighted blend |
 
 ## Algorithms and Techniques
 

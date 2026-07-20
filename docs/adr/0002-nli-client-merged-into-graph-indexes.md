@@ -1,0 +1,3 @@
+# NLI classification logic lives inside graph/indexes.py, not a separate package
+
+The DeBERTa NLI HTTP client (bidirectional classification, score derivation, batching) is implemented directly in `graph/indexes.py` rather than in a separate `nli/` package. The NLI client had exactly one production consumer (`_enrich_with_nli` in the same file) — a hypothetical seam with one adapter. Merging concentrates the full SIMILAR_TO edge lifecycle (compute → enrich → sync → prune) behind one module interface. If a second NLI consumer emerges (e.g. evidence ingest or query-time classification), extract a shared port at that point — two adapters make a real seam.
