@@ -51,15 +51,23 @@ def novelty(
     """
     if existing_embs.shape[0] == 0 or new_emb.shape[0] == 0:
         return 1.0
+    if not np.all(np.isfinite(new_emb)):
+        return 1.0
     if float(np.linalg.norm(new_emb)) < 1e-8:
         return 1.0
+    if existing_embs.ndim == 2:
+        finite_mask = np.all(np.isfinite(existing_embs), axis=1)
+        if not np.all(finite_mask):
+            existing_embs = existing_embs[finite_mask]
+            if existing_embs.shape[0] == 0:
+                return 1.0
     if existing_embs.ndim == 2 and new_emb.shape[0] != existing_embs.shape[1]:
         log.warning(
-            "NOVELTY_DIM_MISMATCH: new_emb(%s) vs existing(%s) — returning max novelty",
+            "NOVELTY_DIM_MISMATCH: new_emb(%s) vs existing(%s) — returning 0.0 (neutral)",
             new_emb.shape,
             existing_embs.shape,
         )
-        return 1.0
+        return 0.0
 
     n = existing_embs.shape[0]
     shift = (1.0 - math.exp(-n / _CENTERING_FADE_SCALE)) * np.mean(existing_embs, axis=0)
@@ -123,6 +131,8 @@ def goal_projected_gap(
     """
     if goal_emb.ndim == 0 or goal_emb.shape[0] == 0:
         return goal_emb.astype(np.float32), 1.0
+    if not np.all(np.isfinite(goal_emb)):
+        return unit_vector(goal_emb.astype(np.float32)), 1.0
     rank = shared_svd.s.shape[0]
     if rank == 0 or shared_svd.vt.shape[1] != goal_emb.shape[0]:
         return unit_vector(goal_emb.astype(np.float32)), 1.0
