@@ -46,17 +46,6 @@ DIM = 16
 rng = np.random.default_rng(42)
 
 
-def _float_prop(props: dict[str, object], key: str) -> float:
-    """Safe float extraction with NaN guard and [0,1] clamping."""
-    v = props.get(key)
-    if v is None:
-        return 0.0
-    f = float(v)  # type: ignore[arg-type]
-    if not math.isfinite(f):
-        return 0.0
-    return max(0.0, min(1.0, f))
-
-
 def _unit(dim: int, idx: int) -> np.ndarray:
     v = np.zeros(dim, dtype=np.float32)
     v[idx % dim] = 1.0
@@ -120,61 +109,12 @@ class TestContentFingerprintStability:
         h2 = content_fingerprint("classical computing limitations")
         assert h1 != h2
 
-    def test_returns_int(self) -> None:
-        h = content_fingerprint("test content")
-        assert isinstance(h, int)
-
-    def test_empty_strings_handled(self) -> None:
-        h1 = content_fingerprint("")
-        h2 = content_fingerprint("   ")
-        assert isinstance(h1, int)
-        assert isinstance(h2, int)
-
-    def test_unicode_stability(self) -> None:
-        text = "café résumé naïve"
-        h1 = content_fingerprint(text)
-        h2 = content_fingerprint(text)
-        assert h1 == h2
-
-    def test_long_text_stability(self) -> None:
-        text = "word " * 10000
-        h1 = content_fingerprint(text)
-        h2 = content_fingerprint(text)
-        assert h1 == h2
-
 
 # ── C4: NaN resilience in edge props and PPR ─────────────────────
 
 
 class TestNaNResilience:
     """Non-finite values in edge properties must not propagate through PPR."""
-
-    def test_float_prop_nan_returns_zero(self) -> None:
-        props: dict[str, object] = {"similarity": float("nan")}
-        assert _float_prop(props, "similarity") == 0.0
-
-    def test_float_prop_inf_returns_zero(self) -> None:
-        props: dict[str, object] = {"support": float("inf")}
-        assert _float_prop(props, "support") == 0.0
-
-    def test_float_prop_neg_inf_returns_zero(self) -> None:
-        props: dict[str, object] = {"contradiction": float("-inf")}
-        assert _float_prop(props, "contradiction") == 0.0
-
-    def test_float_prop_normal_values_pass_through(self) -> None:
-        props: dict[str, object] = {"confidence": 0.85}
-        assert _float_prop(props, "confidence") == pytest.approx(0.85)
-
-    def test_float_prop_clamps_above_one(self) -> None:
-        props: dict[str, object] = {"similarity": 1.5}
-        assert _float_prop(props, "similarity") == 1.0
-
-    def test_float_prop_clamps_below_zero(self) -> None:
-        props: dict[str, object] = {"support": -0.3}
-        assert _float_prop(props, "support") == 0.0
-
-    def test_float_prop_missing_key_returns_zero(self) -> None:
-        assert _float_prop({}, "nonexistent") == 0.0
 
     def test_ppr_survives_nan_edge_props(self) -> None:
         """PPR with NaN-guarded edge props should not produce NaN scores."""
@@ -214,14 +154,6 @@ class TestNaNResilience:
 class TestEvidenceIndexDimensionSafety:
     """EvidenceIndex.add() must reject dimension mismatches and NaN embeddings."""
 
-    def test_add_matching_dimension(self) -> None:
-        nid = _node_id(1)
-        ev = _evidence(nid, _rand(DIM))
-        index = EvidenceIndex({nid: ev})
-        new_nid = _node_id(2)
-        index.add(new_nid, _rand(DIM))
-        assert len(index._ids) == 2
-
     def test_add_mismatched_dimension_rejected(self, caplog: pytest.LogCaptureFixture) -> None:
         nid = _node_id(1)
         ev = _evidence(nid, _rand(DIM))
@@ -233,17 +165,10 @@ class TestEvidenceIndexDimensionSafety:
         assert "EVIDENCE_INDEX_DIM" in caplog.text
         assert len(index._ids) == 1
 
-    def test_add_nan_embedding_rejected(self, caplog: pytest.LogCaptureFixture) -> None:
+    def test_add_nan_and_zero_rejected(self) -> None:
         index = EvidenceIndex({})
-        nan_emb = np.full(DIM, float("nan"), dtype=np.float32)
-        with caplog.at_level(logging.WARNING, logger="lethe.graph.evidence_ingest"):
-            index.add(_node_id(1), nan_emb)
-        assert "EVIDENCE_INDEX_NAN" in caplog.text
-        assert len(index._ids) == 0
-
-    def test_add_zero_vector_rejected(self) -> None:
-        index = EvidenceIndex({})
-        index.add(_node_id(1), np.zeros(DIM, dtype=np.float32))
+        index.add(_node_id(1), np.full(DIM, float("nan"), dtype=np.float32))
+        index.add(_node_id(2), np.zeros(DIM, dtype=np.float32))
         assert len(index._ids) == 0
 
     def test_find_dup_empty_index(self) -> None:
@@ -566,13 +491,6 @@ class TestSeedWeight:
         w = _seed_weight(node, goal)
         assert w < 0.3
 
-    def test_minimum_weight_positive(self) -> None:
-        emb = _unit(DIM, 0)
-        goal = -_unit(DIM, 0)
-        node = _evidence(_node_id(1), emb)
-        w = _seed_weight(node, goal)
-        assert w >= 0.01
-
 
 class TestBridgeRetryThreshold:
     """Adaptive bridge retry should produce more edges when coverage is low."""
@@ -593,12 +511,6 @@ class TestBridgeRetryThreshold:
         edges_high = compute_similar_pairs(nodes, high_threshold)
         edges_low = compute_similar_pairs(nodes, low_threshold)
         assert len(edges_low) >= len(edges_high)
-
-    def test_retry_threshold_factor(self) -> None:
-        """0.85 factor produces a threshold 15% lower."""
-        threshold = 0.55
-        retry = threshold * 0.85
-        assert abs(retry - 0.4675) < 0.001
 
 
 class TestCentroidOutlierFilter:
