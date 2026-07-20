@@ -34,10 +34,14 @@ flowchart TB
         Embed["llama-cpp-embed<br/><small>:8090</small><br/>Embedding model (GPU)"]
         Neo["neo4j<br/><small>:7474 :7687</small><br/>Graph database"]
         SearX["searxng<br/><small>:8888</small><br/>Metasearch engine"]
-        Cloak["cloakbrowser<br/><small>:9222</small><br/>Stealth Chromium (Tor)"]
+        Cloak1["cloak-1<br/><small>:9222</small><br/>Stealth Chromium"]
+        Cloak2["cloak-2<br/><small>:9223</small><br/>Stealth Chromium"]
+        Cloak3["cloak-3<br/><small>:9224</small><br/>Stealth Chromium"]
         Whisper["whisper<br/><small>:9095</small><br/>Speech-to-text (CPU)"]
         NLI["nli<br/><small>:8070</small><br/>DeBERTa NLI (GPU int8)"]
-        Tor["proxy-pool<br/><small>:9050</small><br/>Tor SOCKS5"]
+        Tor1["tor-1<br/><small>:9050</small><br/>Tor SOCKS5"]
+        Tor2["tor-2<br/><small>:9050</small><br/>Tor SOCKS5"]
+        Tor3["tor-3<br/><small>:9050</small><br/>Tor SOCKS5"]
     end
 
     App -->|"HTTP"| Lethe
@@ -45,10 +49,14 @@ flowchart TB
     Lethe -->|"HTTP"| Embed
     Lethe -->|"Bolt"| Neo
     Lethe -->|"HTTP"| SearX
-    Lethe -->|"CDP"| Cloak
+    Lethe -->|"CDP"| Cloak1
+    Lethe -->|"CDP"| Cloak2
+    Lethe -->|"CDP"| Cloak3
     Lethe -->|"HTTP"| Whisper
     Lethe -->|"HTTP"| NLI
-    Cloak -->|"SOCKS5"| Tor
+    Cloak1 -->|"SOCKS5"| Tor1
+    Cloak2 -->|"SOCKS5"| Tor2
+    Cloak3 -->|"SOCKS5"| Tor3
 ```
 
 All services share a Docker network. The Lethe app service depends on Neo4j,
@@ -117,7 +125,7 @@ concurrent single-embedding requests with a 50ms debounce window.
 | Auth | `neo4j/lethe-dev` (password) |
 | Database | `neo4j` (default) |
 
-Neo4j stores the complete task graph, evidence nodes, and edge relationships for each session. The database is cleared at session start, so each research session operates on a fresh graph. All graph algorithms (PPR, cycle detection, similarity sync) are implemented in application code using NumPy rather than via Neo4j's GDS plugin. This avoids a plugin dependency and keeps the deployment to the Community edition, at the cost of transferring node embeddings to the application for computation.
+Neo4j stores the task graph, evidence nodes, and edge relationships. At session start, only task nodes are cleared (`reset_tasks`) — evidence nodes and `SIMILAR_TO` edges persist across sessions, building cumulative knowledge. All graph algorithms (PPR, cycle detection, similarity sync) are implemented in application code using NumPy rather than via Neo4j's GDS plugin. This avoids a plugin dependency and keeps the deployment to the Community edition, at the cost of transferring node embeddings to the application for computation.
 
 ### searxng (Metasearch)
 
@@ -131,16 +139,18 @@ Custom configuration enables curated search engines across general, academic,
 discussion, video, and news categories. Rate limiting is disabled for
 development use.
 
-### cloakbrowser (Stealth Browser)
+### CloakBrowser Pool (Stealth Browser × 3)
 
 | Property | Value |
 |----------|-------|
-| Port | 9222 (localhost only) |
+| Services | `cloak-1` (:9222), `cloak-2` (:9223), `cloak-3` (:9224) |
 | Image | `cloakhq/cloakbrowser` |
 | Protocol | Chrome DevTools Protocol (CDP) |
+| Tor | Each instance routes through its own Tor daemon (`tor-1/2/3`) |
 
-Provides a stealth Chromium instance that evades common bot detection.
-Playwright connects via CDP for page rendering and content extraction.
+Three stealth Chromium instances with independent Tor circuits provide
+24 concurrent rendering slots (8 tabs × 3 instances). Playwright
+connects via CDP through the `BrowserPool` round-robin distributor.
 
 ### whisper (Speech-to-Text)
 
@@ -238,7 +248,7 @@ cp .env.example .env
 # (see model table above for recommended files)
 
 # Start infrastructure services
-docker compose up -d neo4j searxng cloakbrowser llama-cpp llama-cpp-embed
+docker compose up -d
 
 # Install Playwright browser (for local development outside Docker)
 uv run playwright install chromium

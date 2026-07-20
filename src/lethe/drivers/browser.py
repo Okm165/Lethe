@@ -29,12 +29,13 @@ import asyncio
 import base64
 import contextlib
 import functools
+import itertools
 import logging
 import secrets
 from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Final, Protocol, cast
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlunparse
 
 import httpx
 from playwright.async_api import Browser, Playwright, async_playwright
@@ -83,8 +84,14 @@ def proxy_url_for_domain(base_proxy: str, domain: str) -> str:
     username groups requests to the same site; random suffix prevents
     cross-session linkability.
     """
+    parsed = urlparse(base_proxy)
+    if parsed.username:
+        return base_proxy
     auth = f"{domain}:{secrets.token_hex(4)}"
-    return base_proxy.replace("://", f"://{auth}@", 1)
+    replaced = parsed._replace(
+        netloc=f"{auth}@{parsed.hostname}" + (f":{parsed.port}" if parsed.port else "")
+    )
+    return urlunparse(replaced)
 
 
 async def _fetch_pdf_direct(url: str, timeout_ms: int, proxy_url: str = "") -> bytes:
@@ -288,11 +295,16 @@ class BrowserClient:
     async def _resolve_cdp_url(self) -> str:
         """Resolve the actual CDP WebSocket URL from CloakBrowser's management API."""
         parsed = urlparse(self._endpoint)
-        http_base = f"http://{parsed.hostname}:{parsed.port}"
+        port = parsed.port or 9222
+        http_base = f"http://{parsed.hostname}:{port}"
         async with httpx.AsyncClient(timeout=5.0) as client:
             resp = await client.get(f"{http_base}/json/version")
             resp.raise_for_status()
             data = resp.json()
+        if "webSocketDebuggerUrl" not in data:
+            raise RuntimeError(
+                f"CDP /json/version missing webSocketDebuggerUrl: {list(data.keys())}"
+            )
         ws_url: str = data["webSocketDebuggerUrl"]
         if parsed.hostname and "localhost" in ws_url:
             ws_url = ws_url.replace("localhost", parsed.hostname)
@@ -310,10 +322,18 @@ class BrowserClient:
         Global asyncio timeout prevents hung Playwright connections from
         blocking the entire pipeline indefinitely.
         """
+        if url.rstrip("/").lower().endswith(".pdf"):
+            try:
+                pdf_bytes = await _fetch_pdf_direct(url, timeout_ms, self._proxy_url)
+                if pdf_bytes:
+                    return RenderedPage(kind=PageKind.PDF, pdf_bytes=pdf_bytes)
+            except Exception:
+                log.debug("PDF_SHORTCIRCUIT_FAIL: url=%s — falling through to browser", url[:80])
+            return None
         try:
             return await asyncio.wait_for(
                 self._render_inner(url, timeout_ms=timeout_ms),
-                timeout=timeout_ms / 1000.0 + 30.0,
+                timeout=timeout_ms / 1000.0 + 60.0,
             )
         except TimeoutError:
             log.warning("RENDER_GLOBAL_TIMEOUT: url=%s timeout_ms=%d", url[:80], timeout_ms)
@@ -375,7 +395,7 @@ class BrowserClient:
                         timeout=min(15_000, timeout_ms // 3),
                     )
                 except Exception:
-                    await asyncio.sleep(2.0)
+                    await asyncio.sleep(0.5)
                 html = await asyncio.wait_for(page.content(), timeout=15.0)
                 if len(html) > 2_000_000:
                     html = html[:2_000_000]
@@ -410,3 +430,54 @@ class BrowserClient:
         self._pw = None
         self._browser = None
         self._resolved_url = None
+
+
+class BrowserPool:
+    """Round-robin pool of BrowserClient instances for horizontal scaling.
+
+    When multiple CloakBrowser containers are available (each with its
+    own Tor proxy), distributes render() calls across them. Each instance
+    gets independent Tor circuits, solving the shared-circuit bottleneck
+    of a single browser → single proxy setup.
+
+    Works with any number of endpoints (including 1).
+    """
+
+    def __init__(
+        self,
+        cdp_endpoints: list[str],
+        max_pages_per_instance: int = 16,
+        proxy_urls: list[str] | None = None,
+    ) -> None:
+        if not cdp_endpoints:
+            raise ValueError("At least one CDP endpoint required")
+        proxies = proxy_urls or []
+        self._clients = tuple(
+            BrowserClient(
+                ep,
+                max_pages=max_pages_per_instance,
+                proxy_url=proxies[i % len(proxies)] if proxies else "",
+            )
+            for i, ep in enumerate(cdp_endpoints)
+        )
+        self._counter = itertools.count()
+        proxy_info = f", {len(proxies)} proxy(ies)" if proxies else ", no proxy"
+        log.info(
+            "BROWSER_POOL: %d instance(s) × %d tabs = %d total capacity%s",
+            len(self._clients),
+            max_pages_per_instance,
+            len(self._clients) * max_pages_per_instance,
+            proxy_info,
+        )
+
+    def _next(self) -> BrowserClient:
+        """Thread/coroutine-safe round-robin via atomic counter."""
+        return self._clients[next(self._counter) % len(self._clients)]
+
+    async def render(self, url: str, *, timeout_ms: int = 60_000) -> RenderedPage | None:
+        """Render via the next available browser in the pool."""
+        return await self._next().render(url, timeout_ms=timeout_ms)
+
+    async def close(self) -> None:
+        for client in self._clients:
+            await client.close()

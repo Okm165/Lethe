@@ -238,7 +238,7 @@ back to specific web pages.
 | **Research** | LLM decides what to search, parses results | Zero-LLM research engine with GA scoring and spectral convergence |
 | **Memory** | Chat history or flat vector store | Neo4j graph --- structural + semantic edges in one substrate |
 | **Context** | Fixed retrieval or full history | Submodular knapsack with PPR expansion per iteration |
-| **Termination** | Fixed iteration count or LLM self-report | Continuous convergence from 3-signal weighted blend |
+| **Termination** | Fixed iteration count or LLM self-report | Continuous convergence from GA + stability weighted blend |
 | **Thresholds** | Boolean flags and magic numbers | $C^{\infty}$ smooth primitives --- sigmoid gates, exponential horizons |
 
 ---
@@ -318,9 +318,9 @@ The LLM never sees budget numbers; the orchestrator never generates text.
 
 **Smooth algebra over hard logic.** Budget pressure, convergence, and
 termination use continuous $C^{\infty}$ functions ---
-[`smooth_min`](embedding-algebra.md#smooth-numeric-primitives),
 [`soft_gate`](embedding-algebra.md#soft_gate),
-[`budget_horizon`](embedding-algebra.md#budget_horizon) --- rather than
+[`budget_horizon`](embedding-algebra.md#budget_horizon),
+[`clamp01`](embedding-algebra.md#clamp01) --- rather than
 if-statements with magic thresholds. Behavior degrades gracefully rather
 than switching abruptly.
 
@@ -337,7 +337,7 @@ module absorbs complexity rather than distributing it across callers.
 | Component | Technology | Role |
 |-----------|-----------|------|
 | Reasoning LLM | Qwen 3.6 27B (llama.cpp, ROCm) | Task decomposition, synthesis, composition |
-| Embedding model | Qwen3 Embedding 4B (llama.cpp) | 2560-dim vectors for all algebra |
+| Embedding model | Qwen3 Embedding 4B (llama.cpp) | Configurable-dim vectors for all algebra (default 1024) |
 | Graph database | Neo4j 5.x Community | Unified task / evidence / semantic memory |
 | Metasearch | SearXNG | Aggregated web search (Google, Brave, DuckDuckGo, academic) |
 | Stealth browser | CloakBrowser | CDP-based web page rendering |
@@ -376,8 +376,7 @@ for optimal stopping. Submodular coverage tracking for evidence diversity.
 
 **Smooth control** --- $C^{\infty}$ [primitives](embedding-algebra.md#smooth-numeric-primitives)
 replacing all boolean gates: sigmoid `soft_gate`, exponential `budget_horizon`,
-softplus `smooth_max`. Confidence-weighted EMA trackers for cold-start-free
-temporal signals.
+`clamp01`. Confidence-weighted EMA trackers for cold-start-free temporal signals.
 
 ---
 

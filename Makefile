@@ -1,5 +1,6 @@
-.PHONY: check fix test lint typecheck format-check boundary-check lock docs docs-serve docs-strict
+.PHONY: check lock format-check lint typecheck boundary-check test fix sync dev docs docs-serve docs-strict
 
+# ── Full CI pipeline ──────────────────────────────────────────────────
 check: lock format-check lint typecheck boundary-check test docs-strict
 
 lock:
@@ -26,13 +27,21 @@ boundary-check:
 	@! rg "from lethe\.(loop|tools|main)" src/lethe/drivers/ 2>/dev/null || (echo "P11 VIOLATION: drivers/ → orchestration layer" && exit 1)
 	@echo "All boundary checks passed."
 
+test:
+	uv run pytest tests/ -x --tb=short -m "not integration and not llm"
+
+# ── Developer helpers ─────────────────────────────────────────────────
 fix:
 	uv run ruff format src/ tests/
 	uv run ruff check --fix src/ tests/
 
-test:
-	uv run pytest tests/ -x --tb=short -m "not integration and not llm"
+sync:
+	uv sync --extra dev
 
+dev:
+	uv run lethe
+
+# ── Documentation ─────────────────────────────────────────────────────
 docs:
 	zensical build
 

@@ -1,9 +1,9 @@
 # All GPU inference models run on 2-node K3s cluster (2× RX 7900 XTX 24 GB):
 #
 #   K8s GPU services (llama.cpp RPC distributed across both nodes):
-#     Qwen3.6-27B Q8_0 (28.6 GB) via RPC   → :8080 (131K ctx, Q8 KV, flash-attn)
-#     Qwen3-Embedding-0.6B Q8_0 ×2        → :8090 (--parallel 8, --flash-attn, ~0.65 GB/GPU)
-#     DeBERTa NLI int8 ×2                 → :8070 (1 per GPU node, ~0.6 GB)
+#     Qwen3.6-27B Q8_0 (28.6 GB) via RPC   → NodePort :30080 (131K ctx, Q8 KV, flash-attn)
+#     Qwen3-Embedding-0.6B Q8_0 ×2        → NodePort :30090 (--parallel 8, --flash-attn, ~0.65 GB/GPU)
+#     DeBERTa NLI int8 ×2                 → NodePort :30070 (1 per GPU node, ~0.6 GB)
 #
 #   K8s CPU services (any node, 2 replicas each):
 #     Speaches STT (faster-whisper-large-v3) → :9095
@@ -13,13 +13,42 @@
 #   VRAM per node: LLM ~17.41 + KV ~2.05 + Embed 0.65 + NLI 0.6 + OS 1.5 + scratch 0.5 ≈ 22.71/24 GB
 #
 #   This compose file runs ONLY local-only services:
-#     Neo4j, SearXNG, CloakBrowser, Lethe app.
+#     Neo4j, SearXNG, CloakBrowser pool (×3), Tor pool (×3), Lethe app.
 
 x-logging: &default-logging
   driver: json-file
   options:
     max-size: "10m"
     max-file: "3"
+
+x-tor: &tor-base
+  build: ./config/proxy-pool
+  networks:
+    - egress-net
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD-SHELL", "curl -sf --socks5 127.0.0.1:9050 https://check.torproject.org/api/ip || exit 1"]
+    interval: 30s
+    timeout: 15s
+    retries: 5
+    start_period: 30s
+  logging: *default-logging
+
+x-cloak: &cloak-base
+  image: cloakhq/cloakbrowser
+  mem_limit: 4g
+  sysctls:
+    net.ipv6.conf.all.disable_ipv6: "1"
+  networks:
+    - egress-net
+  restart: unless-stopped
+  healthcheck:
+    test: ["CMD", "curl", "-f", "http://localhost:9222/json/version"]
+    interval: 30s
+    timeout: 5s
+    retries: 3
+    start_period: 10s
+  logging: *default-logging
 
 services:
   neo4j:
@@ -63,26 +92,41 @@ services:
       start_period: 20s
     logging: *default-logging
 
-  cloakbrowser:
-    image: cloakhq/cloakbrowser
+  # ─── Tor Pool (3 instances, independent circuit pools) ─────────
+  tor-1:
+    <<: *tor-base
+  tor-2:
+    <<: *tor-base
+  tor-3:
+    <<: *tor-base
+
+  # ─── CloakBrowser Pool (3 instances, direct connection) ──────
+  # CloakBrowser provides its own fingerprint stealth.  Tor exit nodes
+  # are widely blocklisted and yield 0% fetch success, so we go direct.
+  # SearXNG still routes search queries through Tor for IP rotation.
+  cloak-1:
+    <<: *cloak-base
     command: >-
       cloakserve
       --disable-quic
     ports:
       - "127.0.0.1:9222:9222"
-    mem_limit: 8g
-    sysctls:
-      net.ipv6.conf.all.disable_ipv6: "1"
-    networks:
-      - egress-net
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:9222/json/version"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
-    logging: *default-logging
+
+  cloak-2:
+    <<: *cloak-base
+    command: >-
+      cloakserve
+      --disable-quic
+    ports:
+      - "127.0.0.1:9223:9222"
+
+  cloak-3:
+    <<: *cloak-base
+    command: >-
+      cloakserve
+      --disable-quic
+    ports:
+      - "127.0.0.1:9224:9222"
 
   lethe:
     build: .
@@ -97,7 +141,11 @@ services:
         condition: service_healthy
       searxng:
         condition: service_healthy
-      cloakbrowser:
+      cloak-1:
+        condition: service_healthy
+      cloak-2:
+        condition: service_healthy
+      cloak-3:
         condition: service_healthy
     restart: unless-stopped
     healthcheck:

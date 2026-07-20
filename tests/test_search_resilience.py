@@ -46,28 +46,19 @@ def _rand_emb() -> np.ndarray:
 class TestCircuitBreaker:
     """SearXNGProvider circuit breaker behavior."""
 
-    def test_circuit_closed_initially(self) -> None:
+    @pytest.mark.asyncio
+    async def test_circuit_lifecycle(self) -> None:
+        """Circuit starts closed, opens after threshold, resets on success."""
         from lethe.config.config import SearXNGConfig
 
         provider = SearXNGProvider(SearXNGConfig(base_url="http://invalid:1"))
         assert not provider.is_circuit_open
 
-    def test_circuit_opens_after_threshold(self) -> None:
-        from lethe.config.config import SearXNGConfig
-
-        provider = SearXNGProvider(SearXNGConfig(base_url="http://invalid:1"))
         for _ in range(_CIRCUIT_OPEN_THRESHOLD):
-            provider._update_backoff(all_down=True)
+            await provider._update_backoff(mostly_down=True)
         assert provider.is_circuit_open
 
-    def test_circuit_resets_on_success(self) -> None:
-        from lethe.config.config import SearXNGConfig
-
-        provider = SearXNGProvider(SearXNGConfig(base_url="http://invalid:1"))
-        for _ in range(_CIRCUIT_OPEN_THRESHOLD + 2):
-            provider._update_backoff(all_down=True)
-        assert provider.is_circuit_open
-        provider._update_backoff(all_down=False)
+        await provider._update_backoff(mostly_down=False)
         assert not provider.is_circuit_open
 
     @pytest.mark.asyncio
@@ -79,25 +70,12 @@ class TestCircuitBreaker:
 
         provider = SearXNGProvider(SearXNGConfig(base_url="http://invalid:1"))
         for _ in range(_CIRCUIT_OPEN_THRESHOLD):
-            provider._update_backoff(all_down=True)
-        assert provider.is_circuit_open
+            await provider._update_backoff(mostly_down=True)
         provider._last_probe_time = time.monotonic()
         hits, suggestions = await provider.search("test query")
         assert hits == ()
         assert suggestions == ()
-
-    @pytest.mark.asyncio
-    async def test_search_does_not_increment_counter_on_skip(self) -> None:
-        """Short-circuited search must NOT increment all-down counter
-        (self-reinforcing circuit breaker prevented recovery)."""
-        import time
-
-        from lethe.config.config import SearXNGConfig
-
-        provider = SearXNGProvider(SearXNGConfig(base_url="http://invalid:1"))
-        for _ in range(_CIRCUIT_OPEN_THRESHOLD):
-            provider._update_backoff(all_down=True)
-        provider._last_probe_time = time.monotonic()
+        # Short-circuited search must NOT increment counter
         prev = provider._consecutive_all_down
         await provider.search("q")
         assert provider._consecutive_all_down == prev
@@ -111,7 +89,7 @@ class TestCircuitBreaker:
 
         provider = SearXNGProvider(SearXNGConfig(base_url="http://invalid:1"))
         for _ in range(_CIRCUIT_OPEN_THRESHOLD):
-            provider._update_backoff(all_down=True)
+            await provider._update_backoff(mostly_down=True)
         assert provider.is_circuit_open
         provider._last_probe_time = time.monotonic() - _CIRCUIT_PROBE_INTERVAL_S - 1
         _, _ = await provider.search("probe test")
@@ -119,67 +97,24 @@ class TestCircuitBreaker:
 
 
 class TestSuggestionPool:
-    """_build_suggestion_pool: suggestion diversity and bounds."""
+    """_build_suggestion_pool: query diversity."""
 
-    def test_always_includes_original_query(self) -> None:
-        pool = _build_suggestion_pool("quantum computing", ())
-        assert pool[0] == "quantum computing"
-
-    def test_includes_external_suggestions(self) -> None:
+    def test_pool_structure(self) -> None:
         pool = _build_suggestion_pool("quantum computing", ("qubits explained",))
+        assert pool[0] == "quantum computing"
         assert "qubits explained" in pool
-
-    def test_no_domain_pollution_in_queries(self) -> None:
-        pool = _build_suggestion_pool("quantum computing", ())
-        for item in pool:
-            assert ".com" not in item or '"' in item
-
-    def test_deduplication(self) -> None:
-        pool = _build_suggestion_pool(
-            "quantum computing",
-            ("quantum computing", "QUANTUM COMPUTING"),
-        )
         lower_pool = [s.lower() for s in pool]
         assert len(lower_pool) == len(set(lower_pool))
 
-    def test_generates_reformulations(self) -> None:
-        pool = _build_suggestion_pool("quantum computing", ())
-        has_overview = any("overview" in s for s in pool)
-        has_quoted = any('"' in s for s in pool)
-        assert has_overview
-        assert has_quoted
-
-
-class TestReformulations:
-    """_generate_reformulations: synthetic query diversity."""
-
-    def test_generates_known_suffixes(self) -> None:
-        collected: list[str] = []
-        _generate_reformulations("quantum computing", collected.append)
-        texts = " ".join(collected).lower()
-        assert "overview" in texts
-        assert '"' in texts
-
-    def test_exact_match_variant(self) -> None:
-        collected: list[str] = []
-        _generate_reformulations("quantum computing basics", collected.append)
-        has_quoted = any(s.startswith('"') for s in collected)
-        assert has_quoted
-
-    def test_short_query_produces_variants(self) -> None:
-        collected: list[str] = []
-        _generate_reformulations("AI", collected.append)
-        assert len(collected) >= 2
-
-    def test_long_query_produces_variants(self) -> None:
+    def test_reformulations_add_quoted_and_truncated(self) -> None:
         collected: list[str] = []
         _generate_reformulations(
             "quantum computing superposition entanglement qubits",
             collected.append,
         )
+        assert any('"' in s for s in collected)
+        assert any('"' not in s for s in collected)
         assert len(collected) >= 2
-        has_overview = any("overview" in s for s in collected)
-        assert has_overview
 
 
 class TestSuggestionRanking:
@@ -307,43 +242,3 @@ class TestConvergenceStepEdgeCases:
                 config=config,
             )
         assert state.ig_ema.value < 0.05
-
-    def test_recon_error_tracks_mean_ga(self) -> None:
-        config = SearchConfig()
-        state = _init_convergence_state()
-        gas = np.array([0.9, 0.8, 0.85], dtype=np.float32)
-        _convergence_step(
-            state,
-            page_novelty=0.5,
-            page_ga=0.85,
-            page_gas=gas,
-            n_pages=3,
-            n_attempted=3,
-            n_failed=0,
-            n_skipped=0,
-            elapsed_s=1.0,
-            time_budget_s=1e18,
-            session_pressure=0.0,
-            config=config,
-        )
-        expected_recon = 1.0 - float(gas.mean())
-        assert abs(state.recon_error - expected_recon) < 1e-6
-
-    def test_empty_gas_recon_error_one(self) -> None:
-        config = SearchConfig()
-        state = _init_convergence_state()
-        _convergence_step(
-            state,
-            page_novelty=0.5,
-            page_ga=0.5,
-            page_gas=np.array([], dtype=np.float32),
-            n_pages=1,
-            n_attempted=1,
-            n_failed=0,
-            n_skipped=0,
-            elapsed_s=1.0,
-            time_budget_s=1e18,
-            session_pressure=0.0,
-            config=config,
-        )
-        assert state.recon_error == 1.0

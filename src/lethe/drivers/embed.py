@@ -63,6 +63,12 @@ class CoalescingEmbedClient:
         self._flush_task: asyncio.Task[None] | None = None
         self._lock = asyncio.Lock()
 
+    def _cancel_debounce(self) -> None:
+        """Cancel pending debounce flush when a batch-size flush fires."""
+        if self._flush_task is not None and not self._flush_task.done():
+            self._flush_task.cancel()
+            self._flush_task = None
+
     async def _schedule_flush(self) -> None:
         """Start or restart the debounce timer for flushing queues."""
         if self._flush_task is not None and not self._flush_task.done():
@@ -87,6 +93,8 @@ class CoalescingEmbedClient:
                     batch = queue[:]
                     queue.clear()
                     tasks.append(asyncio.create_task(self._flush_query_batch(batch, instruction)))
+                else:
+                    del self._query_queues[instruction]
         return tasks
 
     async def _flush_doc_batch(self, batch: list[_PendingItem]) -> None:
@@ -97,6 +105,9 @@ class CoalescingEmbedClient:
         texts are processed concurrently outside the semaphore to avoid
         head-of-line blocking (a single long text previously held the
         semaphore for the entire sequential embed_doc chain).
+
+        On batch failure, falls back to per-item embedding so one bad
+        text doesn't kill all unrelated documents in the same flush.
         """
         short_items: list[_PendingItem] = []
         long_items: list[_PendingItem] = []
@@ -119,11 +130,12 @@ class CoalescingEmbedClient:
                 )
         except Exception as exc:
             log.warning(
-                "EMBED_DOC_BATCH_FAIL: n=%d err=%s(%s)", len(batch), type(exc).__name__, exc
+                "EMBED_DOC_BATCH_FAIL: n=%d err=%s(%s) — retrying per-item",
+                len(batch),
+                type(exc).__name__,
+                exc,
             )
-            for item in batch:
-                if not item.future.done():
-                    item.future.set_exception(exc)
+            await self._fallback_per_item(batch)
 
     async def _embed_short_batch(self, items: list[_PendingItem]) -> None:
         """Embed a batch of short texts in one HTTP call under the semaphore."""
@@ -149,6 +161,34 @@ class CoalescingEmbedClient:
             if not item.future.done():
                 item.future.set_exception(exc)
 
+    async def _fallback_per_item(self, batch: list[_PendingItem]) -> None:
+        """Retry each unresolved item individually after a batch failure."""
+        for item in batch:
+            if item.future.done():
+                continue
+            try:
+                async with self._sem:
+                    vec = await self._inner.embed_doc(item.text)
+                if not item.future.done():
+                    item.future.set_result(vec)
+            except Exception as exc:
+                if not item.future.done():
+                    item.future.set_exception(exc)
+
+    async def _fallback_query_per_item(self, batch: list[_PendingItem], instruction: str) -> None:
+        """Retry each unresolved query item individually after a batch failure."""
+        for item in batch:
+            if item.future.done():
+                continue
+            try:
+                async with self._sem:
+                    vec = await self._inner.embed_query(item.text, instruction)
+                if not item.future.done():
+                    item.future.set_result(vec)
+            except Exception as exc:
+                if not item.future.done():
+                    item.future.set_exception(exc)
+
     async def _flush_query_batch(self, batch: list[_PendingItem], instruction: str) -> None:
         """Batch-embed coalesced query texts with Qwen3 Instruct/Query format.
 
@@ -170,11 +210,12 @@ class CoalescingEmbedClient:
                     item.future.set_result(vecs[i])
         except (OSError, httpx.HTTPError, ValueError) as exc:
             log.warning(
-                "EMBED_QUERY_BATCH_FAIL: n=%d err=%s(%s)", len(batch), type(exc).__name__, exc
+                "EMBED_QUERY_BATCH_FAIL: n=%d err=%s(%s) — retrying per-item",
+                len(batch),
+                type(exc).__name__,
+                exc,
             )
-            for item in batch:
-                if not item.future.done():
-                    item.future.set_exception(exc)
+            await self._fallback_query_per_item(batch, instruction)
 
     async def embed_doc(self, text: str) -> np.ndarray:
         """Enqueue a doc embed, coalescing with concurrent callers."""
@@ -185,6 +226,7 @@ class CoalescingEmbedClient:
             if len(self._doc_queue) >= self._batch_size:
                 batch = self._doc_queue[:]
                 self._doc_queue.clear()
+                self._cancel_debounce()
                 asyncio.create_task(self._flush_doc_batch(batch))
             else:
                 await self._schedule_flush()
@@ -200,6 +242,7 @@ class CoalescingEmbedClient:
             if len(queue) >= self._batch_size:
                 batch = queue[:]
                 queue.clear()
+                self._cancel_debounce()
                 asyncio.create_task(self._flush_query_batch(batch, instruction))
             else:
                 await self._schedule_flush()

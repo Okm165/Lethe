@@ -121,6 +121,8 @@ class SynthesizeOp:
             raise ValueError("SYNTHESIZE requires non-empty summary")
         if len(self.evidence_short_ids) < 2:
             raise ValueError("SYNTHESIZE requires at least 2 evidence IDs")
+        if len(set(self.evidence_short_ids)) != len(self.evidence_short_ids):
+            raise ValueError("SYNTHESIZE evidence IDs must be unique")
 
 
 DINOperation = (

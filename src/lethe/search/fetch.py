@@ -1,37 +1,58 @@
-"""Content fetch orchestrator — all traffic routed through Tor.
+"""Content fetch orchestrator.
 
-Primary path: CloakBrowser over Tor handles JS-rendered pages with full
-stealth (Cloudflare bypass, fingerprint resistance). Fallback: HTTP via
-the same Tor SOCKS proxy + Trafilatura extraction for pages where the
-browser render fails (timeouts, render errors).
-
-Both paths route through Tor for anonymity. The fallback uses a simpler
-HTTP client (no JS rendering) which succeeds on static/SSR HTML that
-CloakBrowser's full render pipeline fails to extract.
+Primary path: CloakBrowser handles JS-rendered pages with stealth
+(Cloudflare bypass, fingerprint resistance). Fallback: HTTP via
+Trafilatura extraction for pages where the browser render fails
+(timeouts, render errors). An optional SOCKS proxy can be configured
+for either path via ``LETHE_PROXY_URL``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
+import re
 from typing import TYPE_CHECKING, Final
-from urllib.parse import urlparse
 
 import httpx
 
 from lethe.drivers.browser import PageKind, proxy_url_for_domain
-from lethe.search.adapters import EMPTY_FETCH, FetchResult
+from lethe.search.adapters import EMPTY_FETCH, FetchResult, normalize_domain
 from lethe.search.adapters import html as html_adapter
 from lethe.search.adapters import pdf as pdf_adapter
 from lethe.search.adapters import video as video_adapter
 
 if TYPE_CHECKING:
-    from lethe.drivers.browser import BrowserClient, RenderedPage
+    from lethe.drivers.browser import BrowserPool, RenderedPage
     from lethe.drivers.stt import STTClient
 
 log = logging.getLogger(__name__)
 
 _FALLBACK_MAX_BODY: Final[int] = 5 * 1024 * 1024
+_FALLBACK_MAX_PDF: Final[int] = 10 * 1024 * 1024
+
+_GITHUB_BLOB_RE = re.compile(
+    r"^(https?://github\.com/[^/]+/[^/]+/)blob/(.+)$",
+    re.IGNORECASE,
+)
+
+
+def _rewrite_github_blob(url: str) -> str:
+    """Convert GitHub blob viewer URLs to raw download URLs.
+
+    GitHub blob pages serve HTML (the web UI viewer), not the file
+    content. For PDFs and other binary files this causes parse failures.
+    Rewriting blob/ → raw/ produces a direct download URL.
+    """
+    m = _GITHUB_BLOB_RE.match(url)
+    if m:
+        raw_url = f"{m.group(1)}raw/{m.group(2)}"
+        log.info("GITHUB_BLOB_REWRITE: %s → %s", url[:100], raw_url[:100])
+        return raw_url
+    return url
+
+
 _FALLBACK_HEADERS: Final[dict[str, str]] = {
     "User-Agent": (
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
@@ -44,35 +65,39 @@ _FALLBACK_HEADERS: Final[dict[str, str]] = {
 
 
 class BoundedCrawlProvider:
-    """Orchestrates content extraction — all traffic routed through Tor.
+    """Orchestrates content extraction with browser + HTTP fallback.
 
-    ``fetch_one()`` tries CloakBrowser (Tor) first. On failure (403, timeout,
-    render error), retries via HTTP through the same Tor SOCKS proxy +
-    Trafilatura extraction. Both paths maintain Tor anonymity.
+    ``fetch_one()`` tries CloakBrowser first. On failure (403, timeout,
+    render error), retries via HTTP + Trafilatura extraction. An optional
+    proxy (``proxy_url``) routes fallback traffic through SOCKS if set.
     """
 
     def __init__(
         self,
-        browser: BrowserClient,
+        browser: BrowserPool,
         stt: STTClient,
         *,
         page_timeout_ms: int = 30_000,
         stt_max_duration_s: int = 600,
         fallback_concurrency: int = 12,
-        proxy_url: str = "",
+        proxy_urls: list[str] | None = None,
     ) -> None:
         self._browser = browser
         self._stt = stt
         self._page_timeout_ms = page_timeout_ms
         self._stt_max_duration_s = stt_max_duration_s
         self._fallback_sem = asyncio.Semaphore(fallback_concurrency)
-        self._fallback_concurrency = fallback_concurrency
-        self._fallback_proxy = proxy_url
+        self._proxy_pool: tuple[str, ...] = tuple(proxy_urls) if proxy_urls else ()
+        self._proxy_counter = itertools.count()
         self._fallback_timeout = page_timeout_ms / 1000.0
-        if proxy_url:
-            log.info("CRAWLER_INIT: fallback via Tor proxy=%s (per-domain isolation)", proxy_url)
+        if self._proxy_pool:
+            log.info(
+                "CRAWLER_INIT: fallback via %d proxy(ies): %s",
+                len(self._proxy_pool),
+                ", ".join(p[:40] for p in self._proxy_pool),
+            )
         else:
-            log.warning("CRAWLER_INIT: no proxy configured — fallback HTTP is direct (no Tor)")
+            log.info("CRAWLER_INIT: fallback HTTP is direct (no proxy)")
 
     async def fetch_one(self, url: str) -> FetchResult:
         """Fetch and extract a URL with wall-clock cap.
@@ -88,6 +113,7 @@ class BoundedCrawlProvider:
             return EMPTY_FETCH
 
     async def _fetch_one_inner(self, url: str) -> FetchResult:
+        url = _rewrite_github_blob(url)
         rendered = await self._browser.render(url, timeout_ms=self._page_timeout_ms)
         if rendered:
             try:
@@ -156,17 +182,23 @@ class BoundedCrawlProvider:
             log.debug("EXTRACT_EMPTY: url=%s html_len=%d", url[:120], len(rendered.html))
         return result
 
-    async def _fetch_fallback(self, url: str) -> FetchResult:
-        """Fallback HTTP fetch via Tor SOCKS proxy + Trafilatura extraction.
+    def _next_proxy(self) -> str:
+        """Round-robin proxy from the pool. Empty string when no proxies."""
+        if not self._proxy_pool:
+            return ""
+        return self._proxy_pool[next(self._proxy_counter) % len(self._proxy_pool)]
 
-        Uses per-domain Tor circuit isolation (IsolateSOCKSAuth) to prevent
-        all fallback traffic from sharing one circuit — fixes PoolTimeout
-        under concurrent load.
+    async def _fetch_fallback(self, url: str) -> FetchResult:
+        """Fallback HTTP fetch + Trafilatura extraction.
+
+        When proxies are configured, round-robins across the pool with
+        per-domain isolation via IsolateSOCKSAuth — distributes fallback
+        traffic across all Tor instances instead of saturating one.
         """
-        domain = urlparse(url).netloc.lower().removeprefix("www.")
-        proxy = (
-            proxy_url_for_domain(self._fallback_proxy, domain) if self._fallback_proxy else None
-        )
+        url = _rewrite_github_blob(url)
+        domain = normalize_domain(url)
+        base_proxy = self._next_proxy()
+        proxy = proxy_url_for_domain(base_proxy, domain) if base_proxy else None
         async with self._fallback_sem:
             try:
                 async with httpx.AsyncClient(
@@ -206,6 +238,14 @@ class BoundedCrawlProvider:
         ct = resp.headers.get("content-type", "")
         if "pdf" in ct or url.lower().endswith(".pdf"):
             pdf_bytes = resp.content
+            if len(pdf_bytes) > _FALLBACK_MAX_PDF:
+                log.debug(
+                    "FALLBACK_PDF_TOO_LARGE: url=%s size=%d limit=%d",
+                    url[:80],
+                    len(pdf_bytes),
+                    _FALLBACK_MAX_PDF,
+                )
+                return EMPTY_FETCH
             if pdf_bytes:
                 result = pdf_adapter.process_pdf(url, pdf_bytes)
                 if result.chunks:

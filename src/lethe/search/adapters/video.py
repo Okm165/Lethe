@@ -146,11 +146,12 @@ def _format_transcript(segments: tuple[str, ...]) -> str:
         return ""
     lines: list[str] = []
     for i, seg in enumerate(segments):
-        bracket_end = seg.find("]") + 1 if seg.startswith("[") else 0
-        if i % 6 == 0 and bracket_end > 0:
-            lines.append(f"\n## {seg[:bracket_end]}\n")
-            lines.append(seg[bracket_end:].strip())
+        parts = seg.split("] ", 1) if seg.startswith("[") else None
+        if i % 6 == 0 and parts and len(parts) == 2:
+            lines.append(f"\n## {parts[0]}]\n")
+            lines.append(parts[1].strip())
+        elif parts and len(parts) == 2:
+            lines.append(parts[1])
         else:
-            text = seg.split("] ", 1)[-1] if bracket_end > 0 else seg
-            lines.append(text)
+            lines.append(seg)
     return "\n".join(lines).strip()

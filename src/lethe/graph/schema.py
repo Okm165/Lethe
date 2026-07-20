@@ -83,7 +83,7 @@ def din_escape(s: str) -> str:
     )
 
 
-_CHARS_PER_TOKEN: Final[int] = 3
+CHARS_PER_TOKEN: Final[int] = 3
 """Conservative chars-per-token ratio for budget estimation.
 
 Default tokenizers average ~4 chars/token for English prose, but
@@ -93,7 +93,7 @@ scientific/technical text averages ~3. Using 3 prevents context overflow.
 
 def estimate_tokens(text: str, floor: int = 1) -> int:
     """Estimate token count from character length."""
-    return max(floor, len(text) // _CHARS_PER_TOKEN)
+    return max(floor, len(text) // CHARS_PER_TOKEN)
 
 
 # ---------------------------------------------------------------------------
@@ -180,6 +180,44 @@ class EdgeProps:
         _validate_unit_float(self.equivalence, "equivalence")
 
 
+NLI_CONFIDENCE_FLOOR: Final[float] = 0.01
+"""Confidence below which NLI scores are treated as noise/unenriched.
+Shared across DIN serialization, graph sync, context coherence, and
+assembly filtering to ensure consistent treatment of zero-confidence edges."""
+
+NLI_SCORING_THRESHOLD: Final[float] = 0.1
+"""Minimum confidence for NLI scores to influence scoring decisions.
+Edges below this are treated as unenriched for coherence, PPR weighting,
+and sync enrichment planning. Higher than NLI_CONFIDENCE_FLOOR to avoid
+relying on borderline classifications."""
+
+_CONTRA_BASELINE_FLOOR: Final[float] = 0.10
+"""Minimum baseline at confidence=0."""
+
+_CONTRA_BASELINE_SLOPE: Final[float] = 0.30
+"""Linear slope: baseline grows by this amount per unit of confidence.
+At conf=0.5: baseline=0.25; at conf=0.8: baseline=0.34; at conf=1.0:
+baseline=0.40. Calibrated against 176K-evidence production data where
+high-confidence edges (conf>0.5) have median contradiction=0.434 and
+low-confidence edges have median contradiction=0.057. The flat 0.15
+baseline falsely penalized 84% of high-conf edges."""
+
+
+def deberta_contra_baseline(confidence: float = 0.0) -> float:
+    """Confidence-adaptive contradiction baseline.
+
+    DeBERTa's contradiction scores are strongly correlated with NLI
+    confidence: semantically rich pairs (high confidence) naturally
+    show higher contradiction due to detectable nuance differences,
+    not genuine disputes. A flat baseline misclassifies most high-conf
+    edges as contradictory.
+
+    Returns ``_CONTRA_BASELINE_FLOOR + confidence × _CONTRA_BASELINE_SLOPE``,
+    clamped to [0, 1].
+    """
+    return min(1.0, _CONTRA_BASELINE_FLOOR + confidence * _CONTRA_BASELINE_SLOPE)
+
+
 @dataclass(frozen=True, slots=True)
 class Edge:
     """Directed typed relationship between two nodes in the reasoning graph."""
@@ -220,6 +258,7 @@ class TaskNode:
     embedding: np.ndarray = field(default_factory=_default_embedding)
     result_embedding: np.ndarray = field(default_factory=_default_embedding)
     created_at: float = 0.0
+    session_id: str = ""
 
     def __post_init__(self) -> None:
         _require_non_empty(self.description, "TaskNode.description")
@@ -292,14 +331,18 @@ class EvidenceNode:
     content: str
     embed_text: str = ""
     strength: float = 0.5
+    base_strength: float = 0.0
     source_description: str = ""
     short_id: ShortId = ShortId("")
     embedding: np.ndarray = field(default_factory=_default_embedding)
     superseded: bool = False
+    session_id: str = ""
 
     def __post_init__(self) -> None:
         _require_non_empty(self.content, "EvidenceNode.content")
         _validate_unit_float(self.strength, "strength")
+        if self.base_strength == 0.0:
+            object.__setattr__(self, "base_strength", self.strength)
 
     @property
     def is_active(self) -> bool:
@@ -413,10 +456,17 @@ class CandidateNode:
 
         Derived from actual serialize_context output — no separate char
         model to keep in sync. Floor of 5 accounts for DIN protocol overhead.
-        ``n_rels`` adds ~6 tokens per relationship line (e.g. ``>SUPPORTS e-a3f1``).
+        ``n_rels`` adds ~15 tokens per relationship line
+        (e.g. ``  >SUPPORTS e-a3f1 [strong]``). An additional flat 30-token
+        allowance covers the per-node NLI summary line
+        (``  >NLI: 3 corroborating ...``) which is added during serialization
+        but not measured at knapsack time.
         """
+        _TOKENS_PER_REL = 15
+        _NLI_SUMMARY_OVERHEAD = 30
         base = estimate_tokens(self.node.serialize_context(verbosity), floor=5)
-        return base + n_rels * 6
+        rel_overhead = n_rels * _TOKENS_PER_REL + (_NLI_SUMMARY_OVERHEAD if n_rels > 0 else 0)
+        return base + rel_overhead
 
 
 @dataclass(frozen=True, slots=True)

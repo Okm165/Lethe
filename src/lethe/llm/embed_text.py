@@ -35,8 +35,8 @@ _EMBED_INPUT_CHAR_LIMIT: Final[int] = 24_000
 async def generate_embed_text(llm: LLMClient, raw_text: str) -> str:
     """Generate embedding-optimized text via LLM reasoning.
 
-    Sends up to ~8K tokens (24K chars) for claim identification. Full content
-    lives in the node; embed_text drives vector retrieval only.
+    Sends up to 24K chars (~6–8K tokens) for claim identification. Full
+    content lives in the node; embed_text drives vector retrieval only.
     """
     bounded = raw_text[:_EMBED_INPUT_CHAR_LIMIT]
     try:
@@ -45,14 +45,14 @@ async def generate_embed_text(llm: LLMClient, raw_text: str) -> str:
             user=bounded,
         )
         result = response.response_text.strip()
-        return result if result else raw_text
+        return result if result else bounded
     except (LLMResponseError, httpx.HTTPError) as exc:
         log.warning(
-            "EMBED_TEXT_GEN_FAIL: %s — falling back to raw text (%d chars)",
+            "EMBED_TEXT_GEN_FAIL: %s — falling back to bounded text (%d chars)",
             exc,
-            len(raw_text),
+            len(bounded),
         )
-        return raw_text
+        return bounded
 
 
 _GOAL_REFORMULATION_SYSTEM: Final = (
@@ -65,16 +65,17 @@ _GOAL_REFORMULATION_SYSTEM: Final = (
 
 async def reformulate_goal(goal: str, llm: LLMClient) -> str:
     """Expand a terse user goal into a detailed research objective for embedding."""
+    bounded = goal[:_EMBED_INPUT_CHAR_LIMIT]
     try:
         response = await llm.complete_no_think(
             system=_GOAL_REFORMULATION_SYSTEM,
-            user=goal,
+            user=bounded,
         )
         result = response.response_text.strip()
-        return result if result else goal
+        return result if result else bounded
     except (LLMResponseError, httpx.HTTPError) as exc:
         log.warning("GOAL_REFORMULATE_FAIL: %s — using raw goal", exc)
-        return goal
+        return bounded
 
 
 async def resolve_embed_text(

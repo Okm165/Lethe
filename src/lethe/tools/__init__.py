@@ -1,1 +1,1 @@
-"""Tool dispatch — web_search via ResearchEngine with idempotency."""
+"""Tool dispatch — web_search and fetch_url via ResearchEngine with idempotency."""

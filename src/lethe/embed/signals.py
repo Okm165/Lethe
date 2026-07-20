@@ -6,7 +6,7 @@ directly for their own algebra.
 
 Execution chain:
   state_emb → stability (EMA)
-  GA blend → max(task_ga, evidence_ga) × confidence ramp
+  GA = confidence_ramp × (evidence_ga if n_ev≥1, else task_ga)
 """
 
 from __future__ import annotations
@@ -44,6 +44,10 @@ _STABILITY_EMA_ALPHA: Final[float] = 0.3
 
 _SVD_MIN_EVIDENCE: Final[int] = 2
 """Minimum evidence items required for SVD computation."""
+
+_EV_CONFIDENCE_SCALE: Final[float] = 2.0
+"""Scale for evidence confidence ramp: 1 - exp(-n_ev / scale).
+At scale=2: 2 pieces ~63%, 5 pieces ~92%, 10 pieces ~99%."""
 
 
 @dataclass(slots=True)
@@ -113,9 +117,9 @@ class IterationSignals:
     Carries the algebra-world state that drives convergence detection,
     context scoring, and budget pressure. Never serialized to the LLM.
 
-    ``goal_alignment``: confidence-gated blend of task GA and
-    attention-weighted evidence GA, ramping from task-only (0 evidence)
-    to max(task, evidence) as evidence count grows.
+    ``goal_alignment``: confidence_ramp × ga_peak, where ga_peak is
+    evidence GA when n_ev≥1, task GA otherwise. Zero when no evidence
+    (confidence ramp = 0 at n_ev = 0).
     ``novelty``: softmax-attention-weighted similarity distance to
     existing evidence subspace.
     ``stability_ema``: exponential moving average of inter-iteration
@@ -136,6 +140,10 @@ class IterationSignals:
 
 
 INITIAL_SIGNALS: Final[IterationSignals] = IterationSignals()
+"""Algebraic zero for iteration signals — cold-start sentinel.
+All numeric fields default to 0.0 and embeddings to EMPTY_EMBEDDING.
+Used as the initial value for the main loop and as a safe default
+when convergence/termination checks run before the first iteration."""
 
 
 def _compute_state_emb(
@@ -173,13 +181,14 @@ def compute_iteration_signals(
 ) -> IterationSignals:
     """Compute all iteration signals from pre-extracted graph data.
 
-    All scalar outputs ∈ [0, 1]. Continuous computations (softplus, exp,
-    tanh) with structural dimension guards for empty arrays.
+    All scalar outputs ∈ [0, 1]. Continuous computations (exp, tanh,
+    clamp) with structural dimension guards for empty arrays.
 
     Signal pipeline:
       SharedSVD for downstream coverage/deficit
       state_emb → stability (EMA, affine cos → [0,1])
-      GA blend → conf × ev_ga (evidence-driven, avoids root-task self-similarity)
+      GA = conf × ga_peak (evidence-driven, avoids root-task self-similarity)
+      novelty = cosine distance between result embedding and evidence subspace
     """
     if is_empty_embedding(inputs.task_emb) or is_empty_embedding(inputs.goal_emb):
         task_ga_n = 0.0
@@ -217,8 +226,11 @@ def compute_iteration_signals(
         ev_strengths,
         inputs.task_emb,
     )
-    raw_stab = cosine_similarity(prev.state_emb, state_emb)
-    ev_confidence = 1.0 - math.exp(-n_ev / 2.0)
+    if is_empty_embedding(prev.state_emb) or prev.state_emb.shape != state_emb.shape:
+        raw_stab = -1.0
+    else:
+        raw_stab = cosine_similarity(prev.state_emb, state_emb)
+    ev_confidence = 1.0 - math.exp(-n_ev / _EV_CONFIDENCE_SCALE)
     prior_confidence = 1.0 - math.exp(-float(inputs.iterations_completed))
     stab = normalize_cosine(raw_stab) * ev_confidence
 

@@ -15,7 +15,7 @@ import uuid
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from enum import Enum
-from typing import TYPE_CHECKING, Literal, Protocol, cast, overload
+from typing import TYPE_CHECKING, Any, Final, Literal, Protocol, cast, overload
 
 import numpy as np
 from neo4j import (  # noqa: TCH002
@@ -47,8 +47,26 @@ log = logging.getLogger(__name__)
 
 Tx = AsyncManagedTransaction | AsyncTransaction
 
-Neo4jProps = dict[str, object]
-"""Neo4j node/edge property dict — values are primitives, lists, or None."""
+Neo4jProps = dict[str, Any]
+"""Neo4j node/edge property dict — values are dynamically typed."""
+
+_SHORT_ID_RETRY_ATTEMPTS: Final[int] = 10
+"""Collision retries before falling back to 6-hex ID."""
+
+_SHORT_ID_HEX_LEN: Final[int] = 4
+"""Hex chars in standard short IDs (e.g. t-a3f1)."""
+
+_SHORT_ID_FALLBACK_HEX_LEN: Final[int] = 6
+"""Hex chars in fallback IDs after exhausting retries."""
+
+_RESET_MAX_ATTEMPTS: Final[int] = 3
+"""Neo4j retry attempts for reset_tasks."""
+
+_RESET_BACKOFF_S: Final[float] = 0.5
+"""Base backoff between reset_tasks retries (multiplied by attempt)."""
+
+_LOG_ID_TRUNC: Final[int] = 12
+"""Characters shown for node IDs in log messages."""
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator
@@ -78,9 +96,10 @@ class GraphStore:
     Provides create/read/update for 2 node types and 5 edge types.
     """
 
-    def __init__(self, driver: AsyncDriver) -> None:
+    def __init__(self, driver: AsyncDriver, session_id: str = "") -> None:
         self._driver: _Driver = cast("_Driver", driver)
         self._used_short_ids: set[str] = set()
+        self._session_id = session_id
 
     async def initialize(self) -> None:
         """Create constraints and indexes if they don't exist."""
@@ -96,7 +115,15 @@ class GraphStore:
                 )
             await session.run("CREATE INDEX task_status IF NOT EXISTS FOR (n:Task) ON (n.status)")
             await session.run(
-                "CREATE INDEX evidence_short_id IF NOT EXISTS FOR (n:Evidence) ON (n.short_id)"
+                "CREATE INDEX node_session_id IF NOT EXISTS FOR (n:Node) ON (n.session_id)"
+            )
+            await session.run(
+                "CREATE CONSTRAINT task_short_id_unique IF NOT EXISTS "
+                "FOR (n:Task) REQUIRE n.short_id IS UNIQUE"
+            )
+            await session.run(
+                "CREATE CONSTRAINT evidence_short_id_unique IF NOT EXISTS "
+                "FOR (n:Evidence) REQUIRE n.short_id IS UNIQUE"
             )
             result = await session.run(
                 "MATCH (n:Node) WHERE n.short_id IS NOT NULL RETURN n.short_id AS sid"
@@ -110,14 +137,19 @@ class GraphStore:
     def next_short_id(self, prefix: ShortIdPrefix) -> ShortId:
         """Generate hex short IDs with collision retry: t-a3f1, e-7c0b, etc."""
         used = self._used_short_ids
-        for _ in range(10):
-            hex4 = uuid.uuid4().hex[:4]
-            sid = f"{prefix.value}-{hex4}"
+        for _ in range(_SHORT_ID_RETRY_ATTEMPTS):
+            hex_str = uuid.uuid4().hex[:_SHORT_ID_HEX_LEN]
+            sid = f"{prefix.value}-{hex_str}"
             if sid not in used:
                 used.add(sid)
                 return ShortId(sid)
-        hex6 = uuid.uuid4().hex[:6]
-        sid = f"{prefix.value}-{hex6}"
+        for _ in range(_SHORT_ID_RETRY_ATTEMPTS):
+            hex_str = uuid.uuid4().hex[:_SHORT_ID_FALLBACK_HEX_LEN]
+            sid = f"{prefix.value}-{hex_str}"
+            if sid not in used:
+                used.add(sid)
+                return ShortId(sid)
+        sid = f"{prefix.value}-{uuid.uuid4().hex[:_SHORT_ID_FALLBACK_HEX_LEN]}"
         used.add(sid)
         return ShortId(sid)
 
@@ -154,6 +186,8 @@ class GraphStore:
         """Create a node in Neo4j. Embedding stored as list[float]."""
         label = node.label.value
         props = _node_to_props(node)
+        if self._session_id:
+            props["session_id"] = self._session_id
         await tx.run(
             f"CREATE (n:{label} $props) SET n:Node",
             props=props,
@@ -170,7 +204,7 @@ class GraphStore:
         Rejects writes to terminal nodes (P5).
         """
         status_result = await tx.run(
-            "MATCH (n:Node {id: $id}) RETURN n.status AS status",
+            "MATCH (n:Node {id: $id}) RETURN n.status AS status, labels(n) AS labels",
             id=str(node_id),
         )
         record = await status_result.single()
@@ -178,10 +212,24 @@ class GraphStore:
             raise NodeNotFoundError(f"Node {node_id} not found — graph state inconsistent")
 
         current_status = record["status"]
-        if current_status and TaskStatus(current_status) in TERMINAL_STATUSES:
-            raise ImmutableNodeError(
-                f"Cannot update terminal node {node_id} (status={current_status})"
-            )
+        is_task = "Task" in record["labels"]
+        if is_task:
+            if not current_status:
+                parsed = TaskStatus.PENDING
+            else:
+                try:
+                    parsed = TaskStatus(current_status)
+                except ValueError:
+                    log.warning(
+                        "CORRUPT_STATUS: node=%s status=%r — treating as PENDING",
+                        node_id,
+                        current_status,
+                    )
+                    parsed = TaskStatus.PENDING
+            if parsed in TERMINAL_STATUSES:
+                raise ImmutableNodeError(
+                    f"Cannot update terminal node {node_id} (status={current_status})"
+                )
 
         props: Neo4jProps = {k: _serialize_prop(v) for k, v in updates.to_props().items()}
         await tx.run(
@@ -236,42 +284,117 @@ class GraphStore:
             tgt_check = await tx.run("MATCH (n:Node {id: $id}) RETURN n.id", id=str(edge.tgt))
             has_src = await src_check.single() is not None
             has_tgt = await tgt_check.single() is not None
-            missing = []
+            missing: list[str] = []
             if not has_src:
-                missing.append(f"src={str(edge.src)[:12]}")
+                missing.append(f"src={str(edge.src)[:_LOG_ID_TRUNC]}")
             if not has_tgt:
-                missing.append(f"tgt={str(edge.tgt)[:12]}")
+                missing.append(f"tgt={str(edge.tgt)[:_LOG_ID_TRUNC]}")
             log.warning(
                 "EDGE_MISS: %s %s→%s — missing: %s (edge skipped)",
                 edge.etype.value,
-                str(edge.src)[:12],
-                str(edge.tgt)[:12],
-                ", ".join(missing) or "both matched but MERGE failed",
+                str(edge.src)[:_LOG_ID_TRUNC],
+                str(edge.tgt)[:_LOG_ID_TRUNC],
+                ", ".join(missing) or "neither endpoint confirmed missing (race condition?)",
             )
             return False
         return True
 
-    async def clear_session(self) -> None:
-        """Wipe all graph data and session state for a fresh start.
+    async def reset_tasks(self) -> int:
+        """Clear task nodes and their edges, preserving evidence.
 
-        Retries on transient Neo4j errors (e.g. deadlock during concurrent access).
+        When session_id is set, only deletes tasks for that session.
+        Evidence nodes and SIMILAR_TO edges survive across sessions,
+        building cumulative knowledge within a session.
+
+        Returns the number of task nodes deleted.
         """
-        self._used_short_ids.clear()
-        for attempt in range(3):
+        if self._session_id:
+            count_q = "MATCH (t:Task {session_id: $sid}) RETURN count(t) AS cnt"
+            delete_q = "MATCH (t:Task {session_id: $sid}) DETACH DELETE t"
+            params: dict[str, object] = {"sid": self._session_id}
+        else:
+            count_q = "MATCH (t:Task) RETURN count(t) AS cnt"
+            delete_q = "MATCH (t:Task) DETACH DELETE t"
+            params = {}
+
+        for attempt in range(_RESET_MAX_ATTEMPTS):
             try:
                 async with self._driver.session() as session:
-                    await session.run("MATCH (n) DETACH DELETE n")
-                return
+                    count_result = await session.run(count_q, params)
+                    count_record = await count_result.single()
+                    deleted = int(count_record["cnt"]) if count_record else 0
+                    if deleted > 0:
+                        await session.run(delete_q, params)
+
+                task_prefixes = {sid for sid in self._used_short_ids if sid.startswith("t-")}
+                self._used_short_ids -= task_prefixes
+
+                if deleted > 0:
+                    log.info(
+                        "RESET_TASKS: deleted %d task nodes%s, evidence preserved",
+                        deleted,
+                        f" (session={self._session_id})" if self._session_id else "",
+                    )
+                return deleted
             except Neo4jError as exc:
-                if attempt == 2:
+                if attempt == _RESET_MAX_ATTEMPTS - 1:
                     raise
                 log.warning(
-                    "NEO4J_CLEAR_RETRY: attempt=%d/3 err=%s(%s)",
+                    "NEO4J_RESET_RETRY: attempt=%d/%d err=%s(%s)",
                     attempt + 1,
+                    _RESET_MAX_ATTEMPTS,
                     type(exc).__name__,
                     str(exc)[:200],
                 )
-                await asyncio.sleep(0.5 * (attempt + 1))
+                await asyncio.sleep(_RESET_BACKOFF_S * (attempt + 1))
+        raise AssertionError("unreachable")
+
+    async def reset_session(self, session_id: str | None = None) -> int:
+        """Delete all nodes (tasks + evidence) for a session.
+
+        If session_id is None, uses self._session_id.
+        If both empty, deletes EVERYTHING (full graph wipe).
+
+        Returns total nodes deleted.
+        """
+        sid = session_id or self._session_id
+        if sid:
+            count_q = "MATCH (n:Node {session_id: $sid}) RETURN count(n) AS cnt"
+            delete_q = "MATCH (n:Node {session_id: $sid}) DETACH DELETE n"
+            params: dict[str, object] = {"sid": sid}
+        else:
+            count_q = "MATCH (n) RETURN count(n) AS cnt"
+            delete_q = "MATCH (n) DETACH DELETE n"
+            params = {}
+
+        for attempt in range(_RESET_MAX_ATTEMPTS):
+            try:
+                async with self._driver.session() as session:
+                    count_result = await session.run(count_q, params)
+                    count_record = await count_result.single()
+                    deleted = int(count_record["cnt"]) if count_record else 0
+                    if deleted > 0:
+                        await session.run(delete_q, params)
+                    self._used_short_ids.clear()
+                    if deleted > 0:
+                        log.info(
+                            "RESET_SESSION: deleted %d nodes%s",
+                            deleted,
+                            f" (session={sid})" if sid else " (full wipe)",
+                        )
+                    return deleted
+            except Neo4jError as exc:
+                if attempt == _RESET_MAX_ATTEMPTS - 1:
+                    raise
+                log.warning(
+                    "NEO4J_RESET_SESSION_RETRY: attempt=%d/%d err=%s(%s)",
+                    attempt + 1,
+                    _RESET_MAX_ATTEMPTS,
+                    type(exc).__name__,
+                    str(exc)[:200],
+                )
+                await asyncio.sleep(_RESET_BACKOFF_S * (attempt + 1))
+        raise AssertionError("unreachable")
 
 
 # ---------------------------------------------------------------------------
@@ -280,9 +403,22 @@ class GraphStore:
 
 
 def _f(d: Neo4jProps, key: str, default: float = 0.0) -> float:
-    """Extract float from Neo4j record dict."""
+    """Extract float from Neo4j record dict.
+
+    Handles native numerics and string-encoded floats (e.g. timestamps
+    round-tripped through JSON export). Non-parseable strings fall back
+    to *default* with a warning.
+    """
     v = d.get(key, default)
-    return float(v) if isinstance(v, (int, float)) else default
+    if isinstance(v, (int, float)):
+        return float(v)
+    if isinstance(v, str):
+        try:
+            return float(v)
+        except ValueError:
+            log.warning("FLOAT_PARSE: key=%s value=%r — using default %.2f", key, v, default)
+            return default
+    return default
 
 
 def _s(d: Neo4jProps, key: str, default: str = "") -> str:
@@ -292,9 +428,17 @@ def _s(d: Neo4jProps, key: str, default: str = "") -> str:
 
 
 def _b(d: Neo4jProps, key: str, *, default: bool = False) -> bool:
-    """Extract bool from Neo4j record dict."""
+    """Extract bool from Neo4j record dict.
+
+    Strict: only native ``bool`` and ``int`` (0/1) are truthy.
+    String ``"false"`` is NOT truthy (unlike ``bool("false")``).
+    """
     v = d.get(key, default)
-    return bool(v)
+    if isinstance(v, bool):
+        return v
+    if isinstance(v, int):
+        return v != 0
+    return default
 
 
 # ---------------------------------------------------------------------------
@@ -303,26 +447,19 @@ def _b(d: Neo4jProps, key: str, *, default: bool = False) -> bool:
 
 
 def _asdict_typed(obj: NodeType | EdgeProps) -> Neo4jProps:
-    """Typed wrapper around dataclasses.asdict.
-
-    asdict returns dict[str, Any] — cast at this single boundary so
-    callers get proper type narrowing via isinstance.
-    """
-    return cast("Neo4jProps", asdict(obj))
+    """Typed wrapper around dataclasses.asdict."""
+    return asdict(obj)
 
 
 def _node_to_props(node: NodeType) -> Neo4jProps:
     """Convert a node dataclass to a Neo4j-compatible property dict."""
-    props: Neo4jProps = {}
-    for k, v in _asdict_typed(node).items():
-        serialized = _serialize_prop(v)
-        if isinstance(v, np.ndarray) and serialized == [] and not is_empty_embedding(v):
-            log.warning(
-                "EMB_CORRUPT_NODE: sid=%s id=%s — non-finite embedding persisted as empty",
-                node.short_id,
-                node.id,
-            )
-        props[k] = serialized
+    props: Neo4jProps = {k: _serialize_prop(v) for k, v in _asdict_typed(node).items()}
+    if not is_empty_embedding(node.embedding) and props.get("embedding") == []:
+        log.warning(
+            "EMB_CORRUPT_NODE: sid=%s id=%s — non-finite embedding persisted as empty",
+            node.short_id,
+            node.id,
+        )
     return props
 
 
@@ -339,14 +476,32 @@ def _serialize_prop(v: object) -> object:
             )
             return []
         return [] if is_empty_embedding(emb) else emb.tolist()
+    if isinstance(v, list):
+        if v and isinstance(v[0], (int, float)):
+            num_list = cast("list[float]", v)
+            arr = np.asarray(num_list, dtype=np.float64)
+            if not np.all(np.isfinite(arr)):
+                log.warning(
+                    "LIST_NON_FINITE_WRITE: len=%d nan=%d inf=%d — persisting empty",
+                    len(num_list),
+                    int(np.isnan(arr).sum()),
+                    int(np.isinf(arr).sum()),
+                )
+                return []
+            return num_list
+        return cast("list[object]", v)
     if isinstance(v, Enum):
         return v.value
     return v
 
 
 def _edge_props_to_dict(props: EdgeProps) -> Neo4jProps:
-    raw = _asdict_typed(props)
-    return {k: v for k, v in raw.items() if v != EdgeProps.__dataclass_fields__[k].default}
+    """Serialize all EdgeProps fields — including zeros.
+
+    Prior implementation filtered fields equal to their default (0.0),
+    which prevented clearing stale values via ``SET r += $props`` MERGE.
+    """
+    return _asdict_typed(props)
 
 
 Embedding = np.ndarray[tuple[int], np.dtype[np.float32]]
@@ -361,8 +516,11 @@ def _extract_emb(props: Neo4jProps, key: str) -> Embedding:
     """
     raw = props.get(key)
     if isinstance(raw, np.ndarray) or (isinstance(raw, list) and raw):
-        arr = np.array(raw, dtype=np.float32)
+        arr = np.array(raw, dtype=np.float32).ravel()
     else:
+        return EMPTY_EMBEDDING
+    if arr.ndim != 1 or arr.shape[0] == 0:
+        log.warning("EMB_BAD_SHAPE: key=%s shape=%s — replacing with empty", key, arr.shape)
         return EMPTY_EMBEDDING
     if not np.all(np.isfinite(arr)):
         log.warning("EMB_NON_FINITE: key=%s dim=%d — replacing with empty", key, arr.shape[0])
@@ -403,16 +561,21 @@ def record_to_node(props: Neo4jProps, label: NodeLabel) -> NodeType:
             embedding=emb_arr,
             result_embedding=r_arr,
             created_at=_f(props, "created_at"),
+            session_id=_s(props, "session_id"),
         )
     raw_strength = _f(props, "strength", 0.5)
     clamped_strength = max(0.0, min(1.0, raw_strength))
+    raw_base = _f(props, "base_strength", 0.0)
+    resolved_base = max(0.0, min(1.0, raw_base)) if raw_base > 0 else clamped_strength
     return EvidenceNode(
         id=node_id,
         content=_s(props, "content"),
         embed_text=_s(props, "embed_text"),
         strength=clamped_strength,
+        base_strength=resolved_base,
         source_description=_s(props, "source_description"),
         short_id=ShortId(_s(props, "short_id")),
         embedding=emb_arr,
         superseded=_b(props, "superseded"),
+        session_id=_s(props, "session_id"),
     )

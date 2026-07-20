@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from collections.abc import Mapping
     from collections.abc import Set as AbstractSet
 
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from lethe.din.operations import (
     CallOp,
@@ -41,14 +41,18 @@ from lethe.din.schema import (
     Compose,
     Continue,
     CreateTask,
+    JsonDict,
     LLMResponseSchema,
     MarkDeadEnd,
     Operation,
     UpdateTask,
+    parse_json_object,
 )
 from lethe.graph.schema import GraphSnapshot, ShortId
 
 log = logging.getLogger(__name__)
+
+_op_adapter: TypeAdapter[Operation] = TypeAdapter(Operation)
 
 _INVALID_ESCAPE_RE: Final = re.compile(r'\\(?!["\\/bfnrtu])')
 
@@ -134,7 +138,7 @@ def _to_op(
             diagnostics.append(
                 DINDiagnostic(
                     raw_text=item.id,
-                    error_type=DiagnosticType.UNKNOWN_REF,
+                    error_type=DiagnosticType.VALIDATION,
                     suggestion=f"UpdateTask requires a task ID (t-xxxx), got '{item.id}'",
                 )
             )
@@ -145,6 +149,15 @@ def _to_op(
             embed_text=item.embed_text,
         )
     if isinstance(item, CreateTask):
+        if not item.id.startswith("t-"):
+            diagnostics.append(
+                DINDiagnostic(
+                    raw_text=item.id,
+                    error_type=DiagnosticType.VALIDATION,
+                    suggestion=f"CreateTask requires a task ID (t-xxxx), got '{item.id}'",
+                )
+            )
+            return None
         valid_deps: list[ShortId] = []
         has_bad_dep = False
         for dep_id in item.depends:
@@ -206,16 +219,36 @@ def _to_op(
         )
     if isinstance(item, Continue):
         return ContinueOp(note=item.note)
+    non_evidence = [eid for eid in item.evidence_ids if not eid.startswith("e-")]
+    if non_evidence:
+        diagnostics.append(
+            DINDiagnostic(
+                raw_text=", ".join(non_evidence),
+                error_type=DiagnosticType.UNKNOWN_REF,
+                suggestion="Synthesize requires evidence IDs (e-xxxx), not task IDs",
+            )
+        )
+        return None
     ref_diags = [_validate_ref(eid, snapshot, pending_ids) for eid in item.evidence_ids]
     bad = [d for d in ref_diags if d is not None]
     if bad:
         diagnostics.extend(bad)
         return None
-    return SynthesizeOp(
-        evidence_short_ids=tuple(ShortId(eid) for eid in item.evidence_ids),
-        summary=item.summary,
-        embed_text=item.embed_text,
-    )
+    try:
+        return SynthesizeOp(
+            evidence_short_ids=tuple(ShortId(eid) for eid in item.evidence_ids),
+            summary=item.summary,
+            embed_text=item.embed_text,
+        )
+    except ValueError as exc:
+        diagnostics.append(
+            DINDiagnostic(
+                raw_text=", ".join(item.evidence_ids),
+                error_type=DiagnosticType.VALIDATION,
+                suggestion=str(exc),
+            )
+        )
+        return None
 
 
 def parse(raw_text: str, snapshot: GraphSnapshot) -> ParseResult:
@@ -228,7 +261,9 @@ def parse(raw_text: str, snapshot: GraphSnapshot) -> ParseResult:
     """
     extracted = raw_text.strip()
     if extracted.startswith("```"):
-        extracted = extracted.split("\n", 1)[1].rsplit("```", 1)[0].strip()
+        inner = extracted.split("\n", 1)
+        if len(inner) > 1:
+            extracted = inner[1].rsplit("```", 1)[0].strip()
     if not extracted or not extracted.startswith("{"):
         return ParseResult(
             operations=(),
@@ -242,11 +277,11 @@ def parse(raw_text: str, snapshot: GraphSnapshot) -> ParseResult:
         )
 
     try:
-        data = json.loads(extracted)
+        data: JsonDict | None = parse_json_object(extracted)
     except json.JSONDecodeError:
         fixed = _fix_invalid_escapes(extracted)
         try:
-            data = json.loads(fixed)
+            data = parse_json_object(fixed)
             log.debug("JSON_PARSE: recovered from invalid escapes")
         except json.JSONDecodeError:
             return ParseResult(
@@ -262,9 +297,10 @@ def parse(raw_text: str, snapshot: GraphSnapshot) -> ParseResult:
                 ),
             )
 
-    raw_ops = data.get("operations") if isinstance(data, dict) else None
+    raw = data.get("operations") if data is not None else None
+    raw_ops_list: list[object] | None = list(raw) if isinstance(raw, list) else None
     schema_diagnostics: list[DINDiagnostic] = []
-    if not isinstance(raw_ops, list) or not raw_ops:
+    if not raw_ops_list:
         try:
             response = LLMResponseSchema.model_validate(data)
         except ValidationError as exc:
@@ -285,10 +321,7 @@ def parse(raw_text: str, snapshot: GraphSnapshot) -> ParseResult:
         validated_ops: list[Operation] = list(response.operations)
     else:
         validated_ops = []
-        from pydantic import TypeAdapter
-
-        _op_adapter: TypeAdapter[Operation] = TypeAdapter(Operation)
-        for idx, raw_op in enumerate(raw_ops):
+        for idx, raw_op in enumerate(raw_ops_list):
             try:
                 validated_ops.append(_op_adapter.validate_python(raw_op))
             except ValidationError as exc:
@@ -312,7 +345,7 @@ def parse(raw_text: str, snapshot: GraphSnapshot) -> ParseResult:
             log.warning(
                 "PARSE_PARTIAL: %d/%d ops valid, %d rejected",
                 len(validated_ops),
-                len(raw_ops),
+                len(raw_ops_list),
                 len(schema_diagnostics),
             )
 
@@ -340,6 +373,8 @@ def parse(raw_text: str, snapshot: GraphSnapshot) -> ParseResult:
                     continue
                 seen_creates.add(sid)
             ops.append(op)
+        elif isinstance(item, CreateTask):
+            pending_ids.discard(ShortId(item.id))
     valid_ids = frozenset(snapshot.short_id_map) | seen_creates
     filtered: list[DINOperation] = []
     for op in ops:

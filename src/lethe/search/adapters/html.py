@@ -68,11 +68,14 @@ def _extract(url: str, html: str) -> FetchResult:
 
 
 def _parse_title(html: str) -> str:
-    """Extract <title> from HTML via a single lxml parse."""
+    """Extract <title> from HTML via a single lxml parse.
+
+    Never raises — title failure must not discard a successfully
+    extracted body.
+    """
     try:
         tree = etree.HTML(html)
-    except (etree.XMLSyntaxError, etree.ParserError, ValueError):
+        title_el = tree.find(".//title")
+        return (title_el.text or "").strip()[:200] if title_el is not None else ""
+    except Exception:
         return ""
-
-    title_el = tree.find(".//title")
-    return title_el.text.strip()[:200] if title_el is not None and title_el.text else ""

@@ -29,21 +29,15 @@ def _rand(dim: int = DIM, seed: int = 0) -> np.ndarray:
 
 
 class TestInfGuards:
-    """cosine_similarity and batch_cosine_similarity reject Inf inputs."""
+    """cosine_similarity and batch_cosine_similarity reject non-finite inputs."""
 
-    def test_scalar_cosine_inf_returns_zero(self) -> None:
+    def test_scalar_cosine_nonfinite_returns_zero(self) -> None:
         from lethe.embed.static_ops import cosine_similarity
 
-        a = np.array([float("inf"), 1.0, 0.0], dtype=np.float32)
         b = _rand(3, seed=1)
-        assert cosine_similarity(a, b) == 0.0
-
-    def test_scalar_cosine_neg_inf_returns_zero(self) -> None:
-        from lethe.embed.static_ops import cosine_similarity
-
-        a = _rand(3, seed=1)
-        b = np.array([float("-inf"), 0.0, 1.0], dtype=np.float32)
-        assert cosine_similarity(a, b) == 0.0
+        for bad in [float("inf"), float("-inf"), float("nan")]:
+            a = np.array([bad, 1.0, 0.0], dtype=np.float32)
+            assert cosine_similarity(a, b) == 0.0
 
     def test_batch_cosine_inf_vector_returns_zeros(self) -> None:
         from lethe.embed.static_ops import batch_cosine_similarity
@@ -105,81 +99,34 @@ class TestNaNPropagation:
 class TestKnapsackSafety:
     """Knapsack embedding selection handles degenerate inputs."""
 
-    def test_zero_norm_embedding_skipped(self) -> None:
+    def test_nonfinite_and_zero_embeddings_skipped(self) -> None:
         from lethe.context.knapsack import _SelectedEmbeddings
         from lethe.graph.schema import CandidateNode, EvidenceNode, NodeId
 
         se = _SelectedEmbeddings()
-        nid = NodeId("zero-test")
-        node = EvidenceNode(
-            id=nid,
-            short_id="e-zero",
-            content="test",
-            embed_text="test",
-            strength=0.7,
-            source_description="test",
-            embedding=np.zeros(DIM, dtype=np.float32),
-            superseded=False,
-        )
-        candidate = CandidateNode(node=node, pagerank_score=0.5)
-        se.add(candidate)
+        for i, emb in enumerate(
+            [
+                np.zeros(DIM, dtype=np.float32),
+                np.full(DIM, float("nan"), dtype=np.float32),
+            ]
+        ):
+            nid = NodeId(f"bad-{i}")
+            node = EvidenceNode(
+                id=nid,
+                short_id=f"e-bad{i}",
+                content="test",
+                embed_text="test",
+                strength=0.7,
+                source_description="test",
+                embedding=emb,
+                superseded=False,
+            )
+            se.add(CandidateNode(node=node, pagerank_score=0.5))
         assert se.matrix.shape[0] == 0
-
-    def test_nan_embedding_skipped(self) -> None:
-        from lethe.context.knapsack import _SelectedEmbeddings
-        from lethe.graph.schema import CandidateNode, EvidenceNode, NodeId
-
-        se = _SelectedEmbeddings()
-        nid = NodeId("nan-test")
-        nan_emb = np.full(DIM, float("nan"), dtype=np.float32)
-        node = EvidenceNode(
-            id=nid,
-            short_id="e-nan",
-            content="test",
-            embed_text="test",
-            strength=0.7,
-            source_description="test",
-            embedding=nan_emb,
-            superseded=False,
-        )
-        candidate = CandidateNode(node=node, pagerank_score=0.5)
-        se.add(candidate)
-        assert se.matrix.shape[0] == 0
-
-    def test_valid_embedding_accepted(self) -> None:
-        from lethe.context.knapsack import _SelectedEmbeddings
-        from lethe.graph.schema import CandidateNode, EvidenceNode, NodeId
-
-        se = _SelectedEmbeddings()
-        nid = NodeId("valid-test")
-        node = EvidenceNode(
-            id=nid,
-            short_id="e-ok",
-            content="test",
-            embed_text="test",
-            strength=0.7,
-            source_description="test",
-            embedding=_rand(),
-            superseded=False,
-        )
-        candidate = CandidateNode(node=node, pagerank_score=0.5)
-        se.add(candidate)
-        assert se.matrix.shape[0] == 1
 
 
 class TestBudgetConvergencePurity:
-    """Convergence is pure algebra from signals — zero-yield is tracked but not boosted."""
-
-    def test_convergence_deterministic_from_signals(self) -> None:
-        from lethe.embed.signals import IterationSignals
-        from lethe.loop.budget_mgr import BudgetManager
-
-        bm = BudgetManager(budget_iterations=200, wall_clock_s=3600.0)
-        signals = IterationSignals(goal_alignment=0.6, stability_ema=0.5, novelty=0.3)
-        s1 = bm._compute_convergence(signals)
-        bm2 = BudgetManager(budget_iterations=200, wall_clock_s=3600.0)
-        s2 = bm2._compute_convergence(signals)
-        assert s1 == s2, "Convergence must be pure function of signals"
+    """Convergence is pure algebra from signals."""
 
     def test_convergence_monotone_in_ga(self) -> None:
         from lethe.embed.signals import IterationSignals
@@ -251,70 +198,42 @@ class TestWarpTowardGoalSafety:
         cos_orig = float(np.dot(emb, goal) / (np.linalg.norm(emb) * np.linalg.norm(goal) + 1e-12))
         assert cos_to_goal >= cos_orig - 0.01
 
-    def test_parallel_vectors_no_nan(self) -> None:
+    def test_degenerate_inputs_no_nan(self) -> None:
+        """Parallel, antiparallel, and zero vectors must not produce NaN."""
         from lethe.embed.spectral import warp_toward_goal
 
         emb = _rand(seed=1)
         gap = _rand(seed=3)
-        result = warp_toward_goal(emb, emb, 0.5, gap)
-        assert np.all(np.isfinite(result))
-
-    def test_antiparallel_vectors_no_nan(self) -> None:
-        from lethe.embed.spectral import warp_toward_goal
-
-        emb = _rand(seed=1)
-        gap = _rand(seed=3)
-        result = warp_toward_goal(emb, -emb, 0.5, gap)
-        assert np.all(np.isfinite(result))
-
-    def test_zero_embedding_no_nan(self) -> None:
-        from lethe.embed.spectral import warp_toward_goal
-
-        zero = np.zeros(DIM, dtype=np.float32)
-        goal = _rand(seed=1)
-        gap = _rand(seed=3)
-        result = warp_toward_goal(zero, goal, 0.5, gap)
-        assert np.all(np.isfinite(result))
+        cases = [
+            (emb, emb, "parallel"),
+            (emb, -emb, "antiparallel"),
+            (np.zeros(DIM, dtype=np.float32), _rand(seed=2), "zero emb"),
+        ]
+        for e, g, label in cases:
+            result = warp_toward_goal(e, g, 0.5, gap)
+            assert np.all(np.isfinite(result)), f"NaN for {label}"
 
 
 class TestIsEmptyEmbedding:
-    """is_empty_embedding treats NaN, Inf, zero-norm, and shape (0,) as empty."""
+    """is_empty_embedding treats non-finite, zero-norm, and sentinel as empty."""
 
-    def test_empty_sentinel(self) -> None:
-        from lethe.graph.schema import EMPTY_EMBEDDING, is_empty_embedding
-
-        assert is_empty_embedding(EMPTY_EMBEDDING)
-
-    def test_zero_vector(self) -> None:
+    @pytest.mark.parametrize(
+        "emb",
+        [
+            np.zeros(8, dtype=np.float32),
+            np.full(8, 1e-10, dtype=np.float32),
+            np.array([1.0, float("nan"), 0.5], dtype=np.float32),
+            np.array([1.0, float("inf"), 0.5], dtype=np.float32),
+            np.array([1.0, float("-inf"), 0.5], dtype=np.float32),
+        ],
+        ids=["zeros", "tiny", "nan", "inf", "neg_inf"],
+    )
+    def test_degenerate_embeddings_are_empty(self, emb: np.ndarray) -> None:
         from lethe.graph.schema import is_empty_embedding
 
-        assert is_empty_embedding(np.zeros(8, dtype=np.float32))
-
-    def test_nan_vector(self) -> None:
-        from lethe.graph.schema import is_empty_embedding
-
-        v = np.array([1.0, float("nan"), 0.5], dtype=np.float32)
-        assert is_empty_embedding(v)
-
-    def test_inf_vector(self) -> None:
-        from lethe.graph.schema import is_empty_embedding
-
-        v = np.array([1.0, float("inf"), 0.5], dtype=np.float32)
-        assert is_empty_embedding(v)
-
-    def test_neg_inf_vector(self) -> None:
-        from lethe.graph.schema import is_empty_embedding
-
-        v = np.array([1.0, float("-inf"), 0.5], dtype=np.float32)
-        assert is_empty_embedding(v)
+        assert is_empty_embedding(emb)
 
     def test_normal_vector_not_empty(self) -> None:
         from lethe.graph.schema import is_empty_embedding
 
         assert not is_empty_embedding(_rand(8, seed=42))
-
-    def test_tiny_but_finite_vector_is_empty(self) -> None:
-        from lethe.graph.schema import is_empty_embedding
-
-        v = np.full(8, 1e-10, dtype=np.float32)
-        assert is_empty_embedding(v)

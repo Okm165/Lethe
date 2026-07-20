@@ -10,6 +10,8 @@ import logging
 
 import numpy as np
 
+from lethe.embed.smooth import zeros_f32
+
 log = logging.getLogger(__name__)
 
 
@@ -42,7 +44,7 @@ def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
         if a.shape != b.shape and a.shape[0] > 0 and b.shape[0] > 0:
             log.warning(
                 "EMBED_DIM_MISMATCH: scalar cosine got shapes %s vs %s — "
-                "returning 0.0 (PPR/GA sees neutral 0.5)",
+                "returning 0.0 (goal_alignment maps to neutral 0.5)",
                 a.shape,
                 b.shape,
             )
@@ -75,9 +77,9 @@ def batch_cosine_similarity(matrix: np.ndarray, vector: np.ndarray) -> np.ndarra
             n_mismatch,
         )
         return np.zeros(n_mismatch, dtype=np.float32)
-    if not np.all(np.isfinite(vector)):
+    if not bool(np.all(np.isfinite(vector))):
         log.warning("EMBED_NON_FINITE: vector contains NaN/Inf — returning zeros")
-        return np.zeros(matrix.shape[0], dtype=np.float32)
+        return zeros_f32(matrix.shape[0])
     v_norm = float(np.linalg.norm(vector))
     if v_norm < 1e-8:
         n_rows: int = matrix.shape[0]
@@ -106,7 +108,19 @@ def normalize_cosine(raw: float) -> float:
 
 
 def goal_alignment(a: np.ndarray, b: np.ndarray) -> float:
-    """Cosine similarity mapped to [0, 1]. Canonical GA scoring function."""
+    """Cosine similarity mapped to [0, 1]. Canonical GA scoring function.
+
+    Returns 0.0 (not 0.5) for degenerate inputs — shape mismatch, NaN,
+    or zero-norm vectors should not produce neutral confidence.
+    """
+    if a.shape != b.shape or a.shape[0] == 0:
+        return 0.0
+    if not np.all(np.isfinite(a)) or not np.all(np.isfinite(b)):
+        return 0.0
+    na = float(np.linalg.norm(a))
+    nb = float(np.linalg.norm(b))
+    if na < 1e-8 or nb < 1e-8:
+        return 0.0
     return normalize_cosine(cosine_similarity(a, b))
 
 

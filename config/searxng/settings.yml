@@ -1,18 +1,17 @@
 use_default_settings:
   engines:
     keep_only:
-      # General web — only engines proven to work headless without API keys
+      - startpage
+      - google
+      - google news
+      - google scholar
       - bing
-      # News
       - bing news
-      # Academic (API-based, may rate-limit but suspension handles recovery)
+      - duckduckgo
+      - brave
       - arxiv
       - crossref
       - semantic scholar
-      # IT / Code
-      - stackoverflow
-      - github
-      # Reference
       - wikipedia
       - wikidata
 
@@ -24,15 +23,15 @@ search:
   safe_search: 0
   autocomplete: ""
   default_lang: "en"
-  ban_time_on_fail: 600
-  max_ban_time_on_fail: 7200
+  ban_time_on_fail: 2
+  max_ban_time_on_fail: 20
   suspended_times:
-    SearxEngineAccessDenied: 3600
-    SearxEngineCaptcha: 86400
-    SearxEngineTooManyRequests: 600
-    cf_SearxEngineCaptcha: 86400
-    cf_SearxEngineAccessDenied: 3600
-    recaptcha_SearxEngineCaptcha: 86400
+    SearxEngineAccessDenied: 10
+    SearxEngineCaptcha: 20
+    SearxEngineTooManyRequests: 8
+    cf_SearxEngineCaptcha: 20
+    cf_SearxEngineAccessDenied: 10
+    recaptcha_SearxEngineCaptcha: 20
   formats:
     - html
     - json
@@ -47,48 +46,81 @@ ui:
   static_use_hash: true
 
 engines:
-  - name: bing
+  - name: startpage
     disabled: false
     timeout: 20
-    weight: 1.5
+    weight: 3.0
+    retry_on_http_error: true
+
+  - name: google news
+    disabled: false
+    timeout: 20
+    weight: 2.5
+    retry_on_http_error: true
+
+  - name: google scholar
+    disabled: false
+    timeout: 20
+    weight: 2.0
     retry_on_http_error: true
 
   - name: bing news
     disabled: false
-    timeout: 25
-    weight: 0.8
-
-  - name: arxiv
-    timeout: 30
-    weight: 1.2
+    timeout: 15
+    weight: 1.5
+    retry_on_http_error: true
 
   - name: crossref
-    timeout: 30
+    timeout: 25
+    weight: 1.5
+    retry_on_http_error: true
+
+  - name: arxiv
+    timeout: 25
     weight: 1.0
+    retry_on_http_error: true
 
   - name: semantic scholar
-    timeout: 30
+    timeout: 25
     weight: 1.0
+    retry_on_http_error: true
 
-  - name: stackoverflow
+  - name: google
+    disabled: false
     timeout: 20
-    weight: 0.5
+    weight: 1.0
+    retry_on_http_error: true
 
-  - name: github
-    timeout: 20
+  - name: bing
+    disabled: false
+    timeout: 15
     weight: 0.5
+    retry_on_http_error: true
+
+  - name: duckduckgo
+    disabled: false
+    timeout: 15
+    weight: 0.5
+    retry_on_http_error: true
+
+  - name: brave
+    disabled: false
+    timeout: 15
+    weight: 0.5
+    retry_on_http_error: true
 
   - name: wikipedia
-    timeout: 20
+    timeout: 15
     weight: 0.8
+    retry_on_http_error: true
 
   - name: wikidata
-    timeout: 20
-    weight: 0.5
+    timeout: 15
+    weight: 0.3
+    retry_on_http_error: true
 
 outgoing:
-  request_timeout: 35
-  max_request_timeout: 60
-  pool_maxsize: 15
-  pool_connections: 15
-  using_tor_proxy: false
+  request_timeout: 25
+  max_request_timeout: 45
+  pool_maxsize: 30
+  pool_connections: 30
