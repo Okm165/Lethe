@@ -1,6 +1,6 @@
 ---
 description: >-
-  Complete reference for all tunable parameters across 10 frozen configuration
+  Complete reference for all tunable parameters across 11 frozen configuration
   sub-configs, including parameter interactions for termination sensitivity,
   context quality, research aggressiveness, and evidence quality gates.
 ---
@@ -18,7 +18,7 @@ Every numeric threshold lives in a single frozen configuration hierarchy at `con
 - **Agent loops too long** --- lower `budget_iterations` or `convergence_term_threshold`
 - **Evidence too noisy** --- raise `similar_to_creation_threshold` or `semantic_dedup_threshold`
 
-The configuration is organized into ten sub-configs, each governing a distinct subsystem.
+The configuration is organized into eleven sub-configs, each governing a distinct subsystem.
 
 ```mermaid
 flowchart TB
@@ -33,6 +33,7 @@ flowchart TB
     THINK["ThinkingBudgetConfig<br/>adaptive reasoning"]
     SEARCH["SearchConfig<br/>research engine"]
     MEDIA["MediaConfig<br/>browser + STT"]
+    NLI["NliConfig<br/>DeBERTa NLI"]
 
     ROOT --> NEO
     ROOT --> EMB_S
@@ -44,6 +45,7 @@ flowchart TB
     ROOT --> THINK
     ROOT --> SEARCH
     ROOT --> MEDIA
+    ROOT --> NLI
 ```
 
 ## Service Connection
@@ -62,7 +64,7 @@ flowchart TB
 | Parameter | Default | Env var | Description |
 |---|---|---|---|
 | `base_url` | `http://127.0.0.1:8090` | `LETHE_EMBED_URL` | llama.cpp embedding server |
-| `model_dimensions` | `2560` | --- | Output vector dimensionality (Qwen3-Embedding-4B) |
+| `model_dimensions` | `1024` | `LETHE_EMBED_MODEL_DIMENSIONS` | Output vector dimensionality |
 | `batch_size` | `16` | `LETHE_EMBED_BATCH_SIZE` | Maximum texts per embedding API call |
 | `timeout_s` | `300.0` | `LETHE_EMBED_TIMEOUT_S` | HTTP timeout per batch |
 | `max_concurrent` | `4` | `LETHE_EMBED_MAX_CONCURRENT` | Concurrent embedding request slots |
@@ -136,15 +138,11 @@ The quantitative control plane ([Embedding Algebra](embedding-algebra.md)). The 
 | Parameter | Default | Env var | Description |
 |---|---|---|---|
 | `similar_to_creation_threshold` | `0.55` | `LETHE_SIMILAR_TO_THRESHOLD` | Cosine sim for cross-parent [SIMILAR_TO](graph-memory.md#similar_to-synchronization) edges |
-| `stability_ema_alpha` | `0.3` | --- | EMA smoothing for stability |
-| `evidence_ga_floor` | `0.55` | `LETHE_EVIDENCE_GA_FLOOR` | Soft-gate midpoint for evidence strength mapping |
+| `evidence_ga_floor` | `0.62` | `LETHE_EVIDENCE_GA_FLOOR` | Soft-gate midpoint for evidence strength mapping |
 | `semantic_dedup_threshold` | `0.95` | `LETHE_SEMANTIC_DEDUP_THRESHOLD` | Cosine sim for evidence dedup |
 | `query_dedup_threshold` | `0.92` | `LETHE_QUERY_DEDUP_THRESHOLD` | Cosine sim for query caching |
 | `strength_floor` | `0.30` | `LETHE_STRENGTH_FLOOR` | Lower bound of GA-to-strength map |
 | `strength_ceil` | `0.95` | `LETHE_STRENGTH_CEIL` | Upper bound of GA-to-strength map |
-| `synthesis_strength` | `0.9` | --- | Strength for synthesized evidence |
-| `goal_alignment_floor` | `0.01` | `LETHE_GOAL_ALIGNMENT_FLOOR` | Minimum GA score (prevents div-by-zero) |
-| `op31_min_evidence` | `2` | --- | Minimum evidence nodes for SVD computation |
 
 ## Context Composition
 
@@ -160,7 +158,7 @@ The quantitative control plane ([Embedding Algebra](embedding-algebra.md)). The 
 | `mig_verbatim_threshold` | `0.4` | --- | [MIG](context-composition.md#submodular-knapsack) score for VERBATIM vs GIST |
 | `adagres_beta_min` | `0.3` | --- | Minimum [AdaGReS](context-composition.md#adagres-beta) redundancy penalty |
 | `adagres_beta_max` | `0.7` | --- | Maximum [AdaGReS](context-composition.md#adagres-beta) redundancy penalty |
-| `context_ratio` | `0.4` | `LETHE_CONTEXT_RATIO` | Fraction of n_ctx for evidence |
+| `context_ratio` | `0.55` | `LETHE_CONTEXT_RATIO` | Fraction of n_ctx for evidence |
 | `din_framing_tokens` | `150` | --- | Token overhead for DIN markers |
 
 ## Web Research Engine
@@ -175,19 +173,33 @@ Controls the continuous zero-LLM web research pipeline: discover URLs via SearXN
 | `budget_alpha` | `5.0` | `LETHE_SEARCH_BUDGET_ALPHA` | Time-pressure curve steepness |
 | `convergence_window` | `12` | `LETHE_SEARCH_CONVERGENCE_WINDOW` | Pages of score history for plateau detection |
 | `convergence_min_level` | `0.35` | `LETHE_SEARCH_CONVERGENCE_MIN_LEVEL` | Plateau level-gate floor (below natural ~0.5-0.7 plateau so it can fire) |
+| `discovery_max_pages` | `6` | `LETHE_SEARCH_DISCOVERY_MAX_PAGES` | SearXNG result pages per discovery expansion query |
+| `research_ga_relative` | `0.55` | `LETHE_SEARCH_GA_RELATIVE` | Relative GA cutoff (fraction of batch max) for suggestions and pages |
+| `domain_fail_threshold` | `4` | --- | Skip domain after this many consecutive fetch failures |
 | `termination_psi_threshold` | `0.7` | `LETHE_SEARCH_TERMINATION_PSI` | Unified termination gate (converge or exhaust) |
 
 ### MediaConfig
 
 | Parameter | Default | Env var | Description |
 |---|---|---|---|
-| `cdp_endpoint` | `http://cloakbrowser:9222` | `LETHE_CLOAKBROWSER_CDP` | CloakBrowser CDP endpoint |
+| `cdp_endpoint` | `ws://cloak-1:9222` | `LETHE_CLOAKBROWSER_CDP` | Single CloakBrowser CDP endpoint (fallback) |
+| `cdp_pool` | `""` | `LETHE_CDP_POOL` | Comma-separated CDP endpoints for pool scaling |
 | `page_timeout_ms` | `90000` | `LETHE_PAGE_TIMEOUT_MS` | Page render timeout (Tor-calibrated) |
-| `max_concurrent` | `8` | `LETHE_BROWSER_MAX_CONCURRENT` | Maximum concurrent browser tabs |
+| `max_concurrent` | `8` | `LETHE_BROWSER_MAX_CONCURRENT` | Maximum concurrent browser tabs per instance |
+| `fallback_concurrency` | `12` | `LETHE_FALLBACK_CONCURRENCY` | Maximum concurrent HTTP fallback fetches |
 | `stt_url` | `http://whisper:9095` | `LETHE_STT_URL` | whisper.cpp endpoint |
 | `stt_timeout_s` | `120.0` | `LETHE_STT_TIMEOUT_S` | Transcription timeout |
 | `stt_language` | `""` | `LETHE_STT_LANGUAGE` | Language code (empty = auto-detect) |
 | `stt_max_duration_s` | `600` | `LETHE_STT_MAX_DURATION_S` | Maximum video duration to transcribe |
+
+### NliConfig
+
+| Parameter | Default | Env var | Description |
+|---|---|---|---|
+| `base_url` | `http://127.0.0.1:8070` | `LETHE_NLI_URL` | DeBERTa NLI inference endpoint (comma-separated for round-robin) |
+| `batch_size` | `16` | `LETHE_NLI_BATCH_SIZE` | Premise-hypothesis pairs per batch |
+| `timeout_s` | `60.0` | `LETHE_NLI_TIMEOUT_S` | HTTP timeout per batch |
+| `max_concurrent` | `4` | `LETHE_NLI_MAX_CONCURRENT` | Concurrent NLI request slots |
 
 ## Parameter Interactions
 
@@ -225,7 +237,7 @@ The agent loop's `budget_alpha` and current pressure propagate to the research e
 
 Three thresholds form a pipeline that filters what enters the graph:
 
-- `evidence_ga_floor` (EmbedConfig, 0.40) --- the soft-gate midpoint for evidence scoring. Chunks with GA well below this receive near-zero strength but are not dropped.
+- `evidence_ga_floor` (EmbedConfig, 0.62) --- the soft-gate midpoint for evidence scoring. Chunks with GA well below this receive near-zero strength but are not dropped.
 - `semantic_dedup_threshold` (EmbedConfig, 0.95) --- chunks semantically similar to existing evidence are skipped. Lowering this aggressively deduplicates but risks discarding complementary findings.
 - `similar_to_creation_threshold` (EmbedConfig, 0.55) --- controls the density of the semantic graph. Lower values create more `SIMILAR_TO` edges, giving PPR more cross-topic paths but risking clique saturation.
 
@@ -243,7 +255,6 @@ All configuration is validated at construction time via `__post_init__`. Invaria
 
 Invalid configurations raise `ValueError` at startup, not at runtime.
 
-Not all parameters have environment variable overrides. Tuning knobs like
-`op31_min_evidence`, `stability_ema_alpha`, and
-`synthesis_strength` lack env mappings — tuning these requires editing
-`config.py` directly.
+Not all parameters have environment variable overrides — some module-level
+constants (like `_STABILITY_EMA_ALPHA` in `embed/signals.py`) require
+editing code directly.

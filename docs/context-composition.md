@@ -255,9 +255,9 @@ context length:
 
 $$\text{budget\_tokens} = \lfloor \text{n\_ctx} \times \text{context\_ratio} \rfloor - \text{din\_framing\_tokens}$$
 
-Default `context_ratio` is 0.4, and `din_framing_tokens` is 150 (overhead
-for DIN-Read formatting). With a 32K context model: `int(32768 × 0.4) − 150
-= 12,957` tokens for packed content.
+Default `context_ratio` is 0.55, and `din_framing_tokens` is 150 (overhead
+for DIN-Read formatting). With the default 49K context: `int(49152 × 0.55) − 150
+= 26,883` tokens for packed content.
 
 Token estimation uses a character-based heuristic (~3 characters per token)
 rather than actual tokenization — fast and sufficiently accurate for budget
