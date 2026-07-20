@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Final
 
 import numpy as np
 
-from lethe.chunk import chunk_page
+from lethe.chunk import CHUNK_MAX_CHARS, MIN_EVIDENCE_CHARS, chunk_page
 from lethe.embed.batch_ops import batch_strengths, evidence_strength
 from lethe.embed.smooth import soft_gate, soft_gate_vec
 from lethe.embed.static_ops import (
@@ -47,26 +47,48 @@ if TYPE_CHECKING:
 
 log = logging.getLogger(__name__)
 
-_EMBED_CHUNK_THRESHOLD: Final[int] = 400
-"""Above this, evidence content is chunked before embedding."""
+_EMBED_CHUNK_THRESHOLD: Final[int] = CHUNK_MAX_CHARS
+"""Re-chunk trigger: only content exceeding CHUNK_MAX_CHARS (the fetch
+chunker's limit) needs re-splitting. Aligned with chunk.py geometry."""
 
 _MAX_CHUNKS_PER_PAGE: Final[int] = 300
-"""Adaptive re-chunking target."""
-
-_CHUNK_TARGET_CHARS: Final[int] = 500
-"""Initial max_chars for adaptive re-chunking."""
+"""Adaptive re-chunking target for very long LLM-generated evidence."""
 
 _CHUNK_GROWTH_STEP: Final[int] = 200
 """Increment to max_chars when chunk count exceeds _MAX_CHUNKS_PER_PAGE."""
 
-_GATE_REJECTION_THRESHOLD: Final[float] = 0.35
+GATE_REJECTION_THRESHOLD: Final[float] = 0.35
 """Hard rejection floor for soft_gate output. Evidence with gate value
 below this is discarded entirely (not just attenuated). With ga_floor=0.62
 and temperature=10, this rejects evidence with GA < ~0.56, eliminating
-completely irrelevant content that passes the length filter."""
+completely irrelevant content that passes the length filter.
 
-_MIN_EVIDENCE_CHARS: Final[int] = 60
-"""Minimum body length for evidence to carry meaningful semantics.
+Public: shared with apply_ops.py synthesis gating."""
+
+_CENTROID_MIN_CHUNKS: Final[int] = 4
+"""Minimum chunks for centroid outlier analysis to be meaningful."""
+
+_CENTROID_MIN_SPREAD: Final[float] = 0.05
+"""Below this std-dev, chunks are sufficiently coherent — no outlier penalty."""
+
+_CENTROID_CUTOFF_PERCENTILE: Final[float] = 15.0
+"""Percentile of centroid similarity below which chunks are considered outliers."""
+
+_CENTROID_CUTOFF_FLOOR: Final[float] = 0.3
+"""Minimum cutoff to prevent penalizing legitimately diverse (but relevant) chunks."""
+
+NORM_LOWER_BOUND: Final[float] = 0.9
+"""Embeddings with L2 norm below this trigger anomaly warning.
+
+Public: shared with main.py bootstrap checks."""
+
+NORM_UPPER_BOUND: Final[float] = 1.1
+"""Embeddings with L2 norm above this trigger anomaly warning.
+
+Public: shared with main.py bootstrap checks."""
+
+_MIN_EVIDENCE_CHARS: Final[int] = MIN_EVIDENCE_CHARS
+"""Alias for the centralized constant in chunk.py.
 
 Short fragments (< 60 chars) produce unreliable embeddings due to
 dimensional concentration in high-D space — random short text gets
@@ -287,12 +309,15 @@ async def ingest_evidence(
     source_description: str = "",
     embed_text: str = "",
     precomputed_emb: np.ndarray = EMPTY_EMBEDDING,
+    *,
+    staged_hashes: set[int] | None = None,
 ) -> tuple[EvidenceNode, ...]:
-    """Create atomic evidence nodes — one per paragraph chunk.
+    """Create atomic evidence nodes from fetched page content.
 
-    Long content is split via chunk_page; each chunk gets per-chunk
-    embedding + GA scoring. Short content uses precomputed_emb if given.
-    Unified pipeline: dedup → embed → GA gate → strength → persist.
+    Short content (below rechunk threshold) produces a single node
+    using precomputed_emb if available. Long content is split via
+    chunk_page; each chunk gets per-chunk embedding + GA scoring.
+    Pipeline: dedup → embed → GA gate → strength → persist.
     """
     if not content.strip():
         return ()
@@ -310,15 +335,9 @@ async def ingest_evidence(
         )
         return ()
 
-    if len(chunk_text) >= _EMBED_CHUNK_THRESHOLD:
-        if not is_empty_embedding(precomputed_emb):
-            log.debug(
-                "INGEST_RECHUNK_DISCARD: precomputed_emb discarded for %d-char body "
-                "(re-embedding per chunk) src=%s",
-                len(chunk_text),
-                source_description[:60],
-            )
-        max_chars = _CHUNK_TARGET_CHARS
+    has_precomputed = not is_empty_embedding(precomputed_emb)
+    if len(chunk_text) >= _EMBED_CHUNK_THRESHOLD and not has_precomputed:
+        max_chars = CHUNK_MAX_CHARS
         chunks = chunk_page(chunk_text, max_chars=max_chars)
         original_chunks = len(chunks)
         while len(chunks) > _MAX_CHUNKS_PER_PAGE:
@@ -345,7 +364,15 @@ async def ingest_evidence(
                 ga_floor,
                 strength_floor,
                 strength_ceil,
+                staged_hashes=staged_hashes,
             )
+        if len(chunks) == 1:
+            chunk_text = chunks[0]
+            _, fp_body = split_evidence_header(chunk_text)
+            fp_text = fp_body or chunk_text
+            content = chunk_text
+            embed_text = clean_for_embedding(chunk_text)
+            precomputed_emb = EMPTY_EMBEDDING
 
     h = content_fingerprint(fp_text)
     if h in content_hashes:
@@ -385,7 +412,7 @@ async def ingest_evidence(
     gate_val = soft_gate(ga, ga_floor)
     strength = evidence_strength(ga, strength_floor, strength_ceil) * gate_val
 
-    if gate_val < _GATE_REJECTION_THRESHOLD:
+    if gate_val < GATE_REJECTION_THRESHOLD:
         content_hashes.add(h)
         log.info(
             "INGEST_GATED: ga=%.3f gate=%.6f floor=%.3f "
@@ -398,7 +425,8 @@ async def ingest_evidence(
         )
         return ()
 
-    content_hashes.add(h)
+    _commit_target = staged_hashes if staged_hashes is not None else content_hashes
+    _commit_target.add(h)
     ev = await make_evidence(
         store,
         tx,
@@ -431,9 +459,12 @@ async def _ingest_multi(
     ga_floor: float,
     strength_floor: float,
     strength_ceil: float,
+    staged_hashes: set[int] | None = None,
 ) -> tuple[EvidenceNode, ...]:
     """Batch ingest multiple chunks with vectorized GA scoring."""
     unique_chunks: list[str] = []
+    precomputed_fps: list[int] = []
+    batch_fps: set[int] = set()
     n_hash_dedup = 0
     n_short = 0
     for chunk_text in chunks:
@@ -445,10 +476,12 @@ async def _ingest_multi(
             n_short += 1
             continue
         fp = content_fingerprint(body or chunk_text)
-        if fp in content_hashes:
+        if fp in content_hashes or fp in batch_fps:
             n_hash_dedup += 1
             continue
         unique_chunks.append(chunk_text)
+        precomputed_fps.append(fp)
+        batch_fps.add(fp)
     if n_short > 0:
         log.debug(
             "INGEST_SHORT_CHUNKS: %d/%d chunks below min=%d src=%s",
@@ -476,7 +509,7 @@ async def _ingest_multi(
     base_strengths = batch_strengths(chunk_gas, strength_floor, strength_ceil)
     gates = soft_gate_vec(chunk_gas, ga_floor)
 
-    if len(emb_mat) >= 4:
+    if len(emb_mat) >= _CENTROID_MIN_CHUNKS:
         norms_c = np.linalg.norm(emb_mat, axis=1, keepdims=True)
         normed_mat = emb_mat / np.maximum(norms_c, 1e-8)
         centroid = normed_mat.mean(axis=0)
@@ -485,8 +518,11 @@ async def _ingest_multi(
             centroid /= c_norm
             centroid_sims = normed_mat @ centroid
             spread = float(centroid_sims.std())
-            if spread > 0.05:
-                cutoff = max(float(np.percentile(centroid_sims, 15)), 0.3)
+            if spread > _CENTROID_MIN_SPREAD:
+                cutoff = max(
+                    float(np.percentile(centroid_sims, _CENTROID_CUTOFF_PERCENTILE)),
+                    _CENTROID_CUTOFF_FLOOR,
+                )
                 outlier_mask = centroid_sims < cutoff
                 n_outliers = int(outlier_mask.sum())
                 if n_outliers > 0:
@@ -504,9 +540,9 @@ async def _ingest_multi(
 
     effective_strengths = base_strengths * gates
 
-    n_gated = int((gates < _GATE_REJECTION_THRESHOLD).sum())
+    n_gated = int((gates < GATE_REJECTION_THRESHOLD).sum())
     emb_norms = np.linalg.norm(emb_mat, axis=1)
-    norm_anomalies = int(((emb_norms < 0.9) | (emb_norms > 1.1)).sum())
+    norm_anomalies = int(((emb_norms < NORM_LOWER_BOUND) | (emb_norms > NORM_UPPER_BOUND)).sum())
     if norm_anomalies > 0:
         log.warning(
             "INGEST_BATCH_ANOMALY: %d/%d chunks have abnormal emb norms "
@@ -521,8 +557,8 @@ async def _ingest_multi(
     nodes: list[EvidenceNode] = []
     for idx, chunk_text in enumerate(unique_chunks):
         _, body = split_evidence_header(chunk_text)
-        fp = content_fingerprint(body or chunk_text)
-        if float(gates[idx]) < _GATE_REJECTION_THRESHOLD:
+        fp = precomputed_fps[idx]
+        if float(gates[idx]) < GATE_REJECTION_THRESHOLD:
             content_hashes.add(fp)
             continue
         if float(emb_norms[idx]) < 1e-8 or not np.all(np.isfinite(emb_mat[idx])):
@@ -535,7 +571,8 @@ async def _ingest_multi(
                 fp,
             )
             continue
-        content_hashes.add(fp)
+        _ct = staged_hashes if staged_hashes is not None else content_hashes
+        _ct.add(fp)
         node = EvidenceNode(
             id=new_node_id(),
             short_id=store.next_short_id(ShortIdPrefix.EVIDENCE),
