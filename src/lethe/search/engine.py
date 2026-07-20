@@ -23,7 +23,6 @@ import time
 from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Final
-from urllib.parse import urlparse
 
 import httpx
 import numpy as np
@@ -31,8 +30,9 @@ import numpy as np
 from lethe.chunk import compose_page_embedding
 from lethe.config.config import SEARCH_CONVERGENCE_WEIGHTS, SearchConfig  # noqa: TCH001
 from lethe.embed.batch_ops import novelty as _novelty
+from lethe.embed.client import format_query_prompt
 from lethe.embed.signals import EMATracker
-from lethe.embed.smooth import budget_horizon, clamp01
+from lethe.embed.smooth import budget_horizon, clamp01, soft_gate
 from lethe.embed.spectral import (
     ConvergenceTracker,
     attention_weighted_ga,
@@ -45,7 +45,7 @@ from lethe.embed.static_ops import (
 )
 from lethe.graph.evidence_ingest import clean_for_embedding
 from lethe.graph.schema import EMPTY_EMBEDDING_2D, is_empty_embedding
-from lethe.search.adapters import FetchResult, is_fetchable_url, normalize_url
+from lethe.search.adapters import FetchResult, is_fetchable_url, normalize_domain, normalize_url
 from lethe.search.provider import SearchHit, SearXNGProvider  # noqa: TCH001
 
 log = logging.getLogger(__name__)
@@ -59,11 +59,6 @@ cuts embed time ~3x while preserving >95% of the composed embedding
 quality. GPU embedding (~14ms/item) handles 24 chunks per page easily.
 See chunk.py:compose_page_embedding for the math.
 """
-
-_DOMAIN_FAIL_THRESHOLD: Final[int] = 4
-"""After this many consecutive failures, skip domain entirely.
-Raised from 2: transient Tor SOCKS resets are common and 2 false-positive
-skips on arxiv.org or wikipedia.org discard the highest-quality sources."""
 
 
 class _FetchSkip(Enum):
@@ -83,6 +78,30 @@ _WASTE_MIN_ATTEMPTS: Final[int] = 6
 """Minimum attempted pages before waste_pressure activates.
 Early activation (6) replaces the deleted hard abort paths — waste
 flows into ψ alongside budget/convergence for smooth termination."""
+
+_WASTE_SKIP_WEIGHT: Final[float] = 0.5
+"""Domain-skip contribution to waste, relative to failure weight.
+Skips reflect exhausted URL space (domain blocked by Tor), not transient
+errors — half weight since the domain may work on retry next session."""
+
+_RECON_GA_WINDOW: Final[int] = 8
+"""Sliding window for recon error (recent pages only).
+Uses most recent pages rather than full history: recent GA is a better
+estimate of current exploration quality than lifetime average."""
+
+_SESSION_PRESSURE_ALPHA: Final[float] = 2.0
+"""Steepness for session-level pressure curve.
+Lower than ``SearchConfig.budget_alpha`` (5.0) because session pressure
+comes from the agent loop and already incorporates iteration progress."""
+
+_DISCOVERY_GA_RATIO: Final[float] = 0.6
+"""Discovery floor = ga_floor × this ratio.
+Looser than chunk ingestion since URL titles are shorter and noisier."""
+
+_PAGE_GA_OFFSET: Final[float] = 0.05
+"""Page filter threshold = ga_floor + offset.
+Slightly above chunk floor: a page centroid barely above the floor
+will still produce many below-floor chunks after splitting."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -189,12 +208,12 @@ def _build_suggestion_pool(
 
 
 def _generate_reformulations(query: str, add: _AddFn) -> None:
-    """Generate a small set of high-value query variants.
+    """Generate structural query variants (language/topic agnostic).
 
-    Fewer variants = fewer SearXNG queries = less rate limiting.
-    Exact-match quote is the highest-value reformulation; synonym
-    suffixes and structural variants round out coverage without
-    flooding upstream engines.
+    Only structural transforms — no content-specific suffixes like
+    "overview" or "analysis" which are English-specific and assume
+    what the agent wants. The agent controls semantic intent via its
+    own query phrasing; reformulations just ensure search diversity.
 
     Skips exact-match quoting when:
     - Query contains search operators (site:, intitle:, filetype:)
@@ -210,10 +229,8 @@ def _generate_reformulations(query: str, add: _AddFn) -> None:
             core = query
         add(f'"{core}"')
 
-    add(f"{query} overview")
     if len(words) > 4:
         add(" ".join(words[:4]))
-    add(f"{query} analysis")
 
 
 def _rank_suggestions_by_ga(
@@ -314,14 +331,14 @@ def _convergence_step(
     Mutates ``state`` EMAs/trackers in place. Returns ``(psi, exit_reason)``.
     ``exit_reason`` is ``None`` when ψ < threshold (continue researching).
 
-    Four pressure sources combine into ψ via independent complements:
+    Three pressure sources combine into ψ via independent complements:
       ψ = 1 − (1−budget)(1−plateau)(1−waste)
     where waste combines failure ratio and skip ratio. Domain skips
     (Tor-hostile hosts) contribute to waste at half weight since they
     represent exhausted URL space, not transient errors.
     """
     if len(page_gas) > 0:
-        recent = page_gas[-min(len(page_gas), 8) :]
+        recent = page_gas[-min(len(page_gas), _RECON_GA_WINDOW) :]
         state.recon_error = clamp01(1.0 - float(recent.mean()))
     else:
         state.recon_error = 1.0
@@ -341,14 +358,19 @@ def _convergence_step(
 
     time_fraction = elapsed_s / time_budget_s if time_budget_s > 0 else 0.0
     time_pressure = budget_horizon(time_fraction, config.budget_alpha)
-    session_term = budget_horizon(session_pressure, alpha=2.0)
+    session_term = budget_horizon(session_pressure, alpha=_SESSION_PRESSURE_ALPHA)
     budget_term = 1.0 - (1.0 - session_term) * (1.0 - time_pressure)
 
     total_dispatched = n_attempted + n_skipped
     fail_ratio = n_failed / max(n_attempted, 1)
     skip_ratio = n_skipped / max(total_dispatched, 1)
-    raw_waste = fail_ratio * _WASTE_FAIL_SCALE + skip_ratio * _WASTE_FAIL_SCALE * 0.5
-    waste_pressure = clamp01(raw_waste) if total_dispatched >= _WASTE_MIN_ATTEMPTS else 0.0
+    raw_waste = (
+        fail_ratio * _WASTE_FAIL_SCALE + skip_ratio * _WASTE_FAIL_SCALE * _WASTE_SKIP_WEIGHT
+    )
+    data_confidence = soft_gate(
+        float(total_dispatched), float(_WASTE_MIN_ATTEMPTS), temperature=3.0
+    )
+    waste_pressure = clamp01(raw_waste) * data_confidence
 
     plateau = state.conv_tracker.plateau_signal(
         window=config.convergence_window,
@@ -415,6 +437,10 @@ def _convergence_step(
     return psi, None
 
 
+_PW_HANDLER_INSTALLED: set[int] = set()
+"""Event-loop IDs that already have the Playwright exception filter."""
+
+
 def _install_playwright_handler() -> None:
     """Suppress orphaned Playwright futures from the asyncio exception handler.
 
@@ -422,11 +448,13 @@ def _install_playwright_handler() -> None:
     When pages are closed or navigations are abandoned (stream moves on),
     these futures get rejected but nobody awaits them. Python logs
     "Future exception was never retrieved" — harmless but noisy.
-    Installs once per event loop via a marker attribute.
+    Installs once per event loop via module-level ID tracking.
     """
     loop = asyncio.get_running_loop()
-    if getattr(loop, "_lethe_pw_handler", False):
+    loop_id = id(loop)
+    if loop_id in _PW_HANDLER_INSTALLED:
         return
+    _PW_HANDLER_INSTALLED.add(loop_id)
     prev_handler = loop.get_exception_handler()
 
     def _handler(
@@ -442,7 +470,6 @@ def _install_playwright_handler() -> None:
             ev_loop.default_exception_handler(ctx)
 
     loop.set_exception_handler(_handler)
-    loop._lethe_pw_handler = True  # type: ignore[attr-defined]
 
 
 class ResearchEngine:
@@ -455,7 +482,7 @@ class ResearchEngine:
         config: SearchConfig,
         crawler: BoundedCrawlProvider,
         *,
-        ga_floor: float = 0.50,
+        ga_floor: float,
     ) -> None:
         """Build a research engine from its four dependencies.
 
@@ -469,11 +496,20 @@ class ResearchEngine:
         self._ga_floor = ga_floor
         self._fetched_lock = asyncio.Lock()
         self._session_sem = asyncio.Semaphore(config.max_inflight)
-        self._domain_failures: dict[str, int] = {}
 
     async def close(self) -> None:
         """Release provider resources (HTTP connections)."""
         await self._provider.close()
+
+    @property
+    def crawler(self) -> BoundedCrawlProvider:
+        """Public accessor for the crawl pipeline (used by fetch_url tool)."""
+        return self._crawler
+
+    @property
+    def is_search_degraded(self) -> bool:
+        """True when the search provider's circuit breaker is open."""
+        return self._provider.is_circuit_open
 
     async def embed_query(self, text: str) -> np.ndarray:
         """Embed a query string for semantic comparison."""
@@ -546,30 +582,17 @@ class ResearchEngine:
         all_gas = normalize_cosine_batch(raw_gas)
 
         max_ga = float(all_gas.max()) if len(all_gas) > 0 else 0.0
-        discovery_floor = self._ga_floor * 0.6
+        discovery_floor = self._ga_floor * _DISCOVERY_GA_RATIO
         ga_floor = max(discovery_floor, max_ga * self._config.research_ga_relative)
         fetchable = [(i, hit) for i, hit in enumerate(all_hits) if is_fetchable_url(hit.url)]
-        ranked = [
-            RankedURL(url=hit.url, ga=float(all_gas[i]))
-            for i, hit in fetchable
-            if float(all_gas[i]) >= ga_floor
-        ]
-        if not ranked and fetchable:
-            relaxed_floor = max_ga * 0.4
-            ranked = [
-                RankedURL(url=hit.url, ga=float(all_gas[i]))
-                for i, hit in fetchable
-                if float(all_gas[i]) >= relaxed_floor
-            ]
-            if ranked:
-                log.info(
-                    "DISCOVER_RELAX: floor %.3f->%.3f recovered %d URLs",
-                    ga_floor,
-                    relaxed_floor,
-                    len(ranked),
-                )
-        ranked.sort(key=lambda r: -r.ga)
-        ranked = ranked[: self._config.max_discovery_urls]
+        ranked = sorted(
+            (RankedURL(url=hit.url, ga=float(all_gas[i])) for i, hit in fetchable),
+            key=lambda r: -r.ga,
+        )
+        qualified = [r for r in ranked if r.ga >= ga_floor]
+        if not qualified and ranked:
+            qualified = ranked[:1]
+        ranked = qualified[: self._config.max_discovery_urls]
         log.info(
             "DISCOVER: seeded=%d extra_queries=%d total=%d ranked=%d top_ga=%.3f",
             len(initial_hits),
@@ -614,9 +637,9 @@ class ResearchEngine:
         Returns _FetchSkip.DOMAIN_SKIPPED on skip so callers can
         distinguish skips from genuine failures in waste_pressure.
         """
-        domain = urlparse(url).netloc.lower().removeprefix("www.")
+        domain = normalize_domain(url)
         n_fails = domain_failures.get(domain, 0)
-        if n_fails >= _DOMAIN_FAIL_THRESHOLD:
+        if n_fails >= self._config.domain_fail_threshold:
             log.debug(
                 "DOMAIN_SKIP: url=%s domain=%s fails=%d",
                 url[:80],
@@ -690,6 +713,7 @@ class ResearchEngine:
         """
         max_inflight = self._config.max_inflight
         pending: set[asyncio.Task[tuple[FetchResult, np.ndarray] | _FetchSkip]] = set()
+        _task_norms: dict[int, str] = {}
         url_iter = iter(ranked)
 
         try:
@@ -698,8 +722,9 @@ class ResearchEngine:
                 if pair is None:
                     break
                 url, norm = pair
-                task = self._fetch_and_embed(url, norm, domain_failures)
-                pending.add(asyncio.create_task(task))
+                t = asyncio.create_task(self._fetch_and_embed(url, norm, domain_failures))
+                _task_norms[id(t)] = norm
+                pending.add(t)
 
             while pending:
                 done, pending = await asyncio.wait(
@@ -708,6 +733,7 @@ class ResearchEngine:
                 )
 
                 for task in done:
+                    norm_key: str = _task_norms.pop(id(task), "")
                     try:
                         result = task.result()
                     except asyncio.CancelledError:
@@ -717,6 +743,8 @@ class ResearchEngine:
                         log.warning("PIPELINE_FAIL: %s(%s)", type(exc).__name__, msg)
                         stats.attempted += 1
                         stats.failed += 1
+                        if norm_key:
+                            call_fetched.discard(norm_key)
                         continue
                     if isinstance(result, _FetchSkip):
                         if result is _FetchSkip.DOMAIN_SKIPPED:
@@ -724,6 +752,8 @@ class ResearchEngine:
                         else:
                             stats.attempted += 1
                             stats.failed += 1
+                        if norm_key and result is not _FetchSkip.DOMAIN_SKIPPED:
+                            call_fetched.discard(norm_key)
                         continue
                     stats.attempted += 1
                     stats.succeeded += 1
@@ -747,8 +777,9 @@ class ResearchEngine:
                     if pair is None:
                         break
                     url, norm = pair
-                    task = self._fetch_and_embed(url, norm, domain_failures)
-                    pending.add(asyncio.create_task(task))
+                    t = asyncio.create_task(self._fetch_and_embed(url, norm, domain_failures))
+                    _task_norms[id(t)] = norm
+                    pending.add(t)
         finally:
             stats.cancelled = len(pending)
             for t in pending:
@@ -786,7 +817,7 @@ class ResearchEngine:
 
         research_t0 = time.perf_counter()
 
-        domain_failures = self._domain_failures
+        domain_failures: dict[str, int] = {}
 
         log.debug(
             "RESEARCH_START: query='%s' dim=%d session_pressure=%.3f time_budget=%.0fs",
@@ -827,13 +858,7 @@ class ResearchEngine:
 
         try:
             raw_embs = await asyncio.wait_for(
-                self._embed.embed_batch(
-                    [
-                        f"Instruct: Given a web search query, retrieve relevant passages "
-                        f"that answer the query\nQuery: {s}"
-                        for s in raw_suggestions
-                    ]
-                ),
+                self._embed.embed_batch([format_query_prompt(s) for s in raw_suggestions]),
                 timeout=30.0,
             )
             suggestions = _rank_suggestions_by_ga(
@@ -935,14 +960,11 @@ class ResearchEngine:
         # is barely above the floor will still produce many below-floor chunks.
         # Adaptive minimum: if strict filter would starve the query, preserve
         # the top pages by GA to guarantee evidence availability.
-        page_ga_min = self._ga_floor + 0.05
-        qualified = [p for p in all_pages if p.goal_alignment >= page_ga_min]
-        if len(qualified) < 3 and len(all_pages) >= 3:
-            sorted_by_ga = sorted(all_pages, key=lambda p: p.goal_alignment, reverse=True)
-            qualified = sorted_by_ga[:3]
-        elif len(qualified) < 1 and len(all_pages) >= 1:
-            sorted_by_ga = sorted(all_pages, key=lambda p: p.goal_alignment, reverse=True)
-            qualified = sorted_by_ga[:1]
+        page_ga_min = self._ga_floor + _PAGE_GA_OFFSET
+        ranked = sorted(all_pages, key=lambda p: p.goal_alignment, reverse=True)
+        qualified = [p for p in ranked if p.goal_alignment >= page_ga_min]
+        if not qualified and ranked:
+            qualified = ranked[:1]
         n_rejected = len(all_pages) - len(qualified)
         if n_rejected > 0:
             log.info(
@@ -951,9 +973,7 @@ class ResearchEngine:
                 len(all_pages),
                 page_ga_min,
             )
-        result_pages = tuple(
-            sorted(qualified, key=lambda p: p.goal_alignment, reverse=True),
-        )
+        result_pages = tuple(qualified)
         top_ga = [p.goal_alignment for p in result_pages[:5]]
         top_nov = [p.novelty for p in result_pages[:5]]
         research_dt = time.perf_counter() - research_t0
