@@ -13,12 +13,9 @@ Modules:
 
 from __future__ import annotations
 
-import logging
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from urllib.parse import urlparse
-
-log = logging.getLogger(__name__)
 
 _ALLOWED_SCHEMES: frozenset[str] = frozenset({"http", "https"})
 """Only http(s) URLs are fetchable — reject file://, data:, javascript:, etc."""
@@ -36,6 +33,7 @@ class FetchResult:
     url: str
     chunks: tuple[str, ...]
     title: str = ""
+    auth_blocked: bool = False
 
 
 EMPTY_FETCH: FetchResult = FetchResult(url="", chunks=())
@@ -77,6 +75,13 @@ _BLOCKED_HOSTS: frozenset[str] = frozenset(
         "tradingview.com",
         "coingecko.com",
         "coinmarketcap.com",
+        # Paywalled news — consistently 403/401, never fetchable via Tor
+        "nytimes.com",
+        "wsj.com",
+        "ft.com",
+        "bloomberg.com",
+        "economist.com",
+        "washingtonpost.com",
         # Email / auth portals — unfetchable
         "outlook.com",
         "outlook.office.com",
