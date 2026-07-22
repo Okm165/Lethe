@@ -30,7 +30,7 @@ decisions in depth:
 src/lethe/
  |
  |-- main.py              Session lifecycle: bootstrap, iterate, finalize
- |-- server.py            HTTP adapter: OpenAI chat completions API
+ |-- server.py            HTTP adapter: Open Responses API with resumable streaming
  |-- chunk.py             Paragraph-group chunking + page embedding
  |
  |-- config/              Frozen configuration hierarchy

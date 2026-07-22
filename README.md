@@ -55,7 +55,7 @@ Import boundaries are enforced in the Makefile: `search/` cannot import `loop/` 
 | Browser | CloakBrowser (CDP, anti-detection) |
 | STT | whisper.cpp (large-v3-turbo) |
 | Numerics | NumPy (SVD, PPR, spectral analysis) |
-| API | Starlette + Uvicorn (`POST /v1/chat/completions`) |
+| API | Starlette + Uvicorn (`POST /v1/responses` — Open Responses spec) |
 
 ## Quick Start
 
@@ -63,9 +63,9 @@ Import boundaries are enforced in the Makefile: `search/` cannot import `loop/` 
 cp .env.example .env
 # Place GGUF models in .models/
 docker compose up -d
-curl -X POST http://localhost:8000/v1/chat/completions \
+curl -N -X POST http://localhost:8000/v1/responses \
   -H "Content-Type: application/json" \
-  -d '{"model":"lethe","messages":[{"role":"user","content":"Your research question"}]}'
+  -d '{"model":"lethe","input":[{"role":"user","content":"Your research question"}],"stream":true,"background":true,"session_id":"demo"}'
 ```
 
 Requires ~21 GB GPU VRAM (both models with Q4 KV caches). See [Deployment](docs/deployment.md) for details.

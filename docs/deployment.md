@@ -12,11 +12,13 @@ Lethe runs as a self-hosted Docker Compose stack of nine services. This page cov
 
 **Operational characteristics:**
 
-- **Single session** --- one research session runs at a time; concurrent requests receive HTTP 429. This is a design constraint, not a limitation: the reasoning model, graph database, and embedding model are all fully utilized during a session.
+- **Multi-user queue** --- requests are enqueued in a FIFO queue and processed one at a time. Callers receive immediate streaming responses with real-time queue position updates and heartbeats. The queue depth is configurable (`LETHE_QUEUE_SIZE`, default 64).
+- **API key authentication** --- Bearer token auth with per-key concurrency limits (`LETHE_PER_KEY_MAX_QUEUED`, default 3). When no keys are configured, auth is disabled for development.
 - **GPU sharing** --- the reasoning model (~17 GiB), embedding model (~2.4 GiB), and DeBERTa NLI (~0.4 GiB int8) share one GPU via ROCm. Peak VRAM: ~23.7 GiB of 24 GiB, with ~300 MiB margin managed by sub-batching and KV cache quantization.
 - **CPU services** --- Whisper runs CPU-only (no VRAM).
 - **Session graph** --- each session creates a fresh Neo4j graph that persists after completion. The graph is the audit trail of the agent's reasoning process.
-- **Streaming** --- responses stream via Server-Sent Events. The client receives real-time iteration progress, but the full answer only arrives after the assembly stage completes.
+- **Streaming** --- responses stream via Server-Sent Events with sequence-numbered events and resumable reconnection. Multi-hour sessions survive proxy drops and network interruptions. The client receives real-time iteration progress, and the full answer arrives after the assembly stage completes.
+- **Dual API** --- both the Open Responses API (`/v1/responses`) and OpenAI Chat Completions API (`/v1/chat/completions`) are supported, making Lethe compatible with any OpenAI-compatible client (Open WebUI, LobeChat, LibreChat, ChatBox, NextChat, AnythingLLM, etc.).
 
 ---
 
@@ -77,14 +79,19 @@ health checks before starting.
 | Entry | `uv run lethe` |
 | Dependencies | ffmpeg (video pipeline) |
 
-Exposes three endpoints:
+Exposes these endpoints:
 
-- `POST /v1/chat/completions` — Main API (OpenAI-compatible)
+- `POST /v1/responses` — Open Responses API (resumable streaming, background execution)
+- `GET /v1/responses/{id}` — Reconnect to an in-progress response stream
+- `POST /v1/responses/{id}/cancel` — Cancel a queued or in-progress response
+- `POST /v1/chat/completions` — OpenAI Chat Completions compatibility shim
+- `GET /v1/queue` — View current queue positions (scoped to caller's API key)
+- `POST /v1/reset` — Clear session graph (also cancels queued items for that session)
 - `GET /v1/models` — Lists available models
-- `GET /health` — Health check
+- `GET /health` — Health check (no auth required)
 
-Single-agent lock: only one session runs at a time. Concurrent requests
-receive HTTP 429 (Too Many Requests).
+FIFO queue: requests are processed sequentially by a single worker. When the
+queue is full or per-key limits are reached, new requests receive HTTP 429.
 
 ### llama-cpp (Reasoning LLM)
 
@@ -291,57 +298,296 @@ reasoning/
 
 ## API Usage
 
-Lethe exposes an OpenAI-compatible chat completions endpoint. Any client
-library that supports the OpenAI API can connect:
+Lethe exposes two compatible API endpoints:
+
+1. **Open Responses API** (`/v1/responses`) — full-featured resumable streaming with background execution, queue position visibility, and cancellation.
+2. **Chat Completions API** (`/v1/chat/completions`) — standard OpenAI-compatible interface for any chat application (Open WebUI, LobeChat, LibreChat, ChatBox, NextChat, AnythingLLM, etc.).
+
+Both endpoints require Bearer token authentication (unless `LETHE_API_KEYS` is empty).
+
+### Authentication
+
+All API endpoints (except `/health`) require a Bearer token:
+
+```bash
+curl -H "Authorization: Bearer YOUR_API_KEY" http://localhost:8000/v1/models
+```
+
+Generate keys for your `.env`:
+
+```bash
+python -c "import secrets; print(','.join(secrets.token_urlsafe(32) for _ in range(10)))"
+```
+
+### Chat Completions API (Universal Compatibility)
+
+This is the endpoint to use with Open WebUI and other chat applications:
 
 === "Python (openai)"
 
     ```python
     from openai import OpenAI
 
-    client = OpenAI(
-        base_url="http://localhost:8000/v1",
-        api_key="not-needed",
-    )
-
+    client = OpenAI(base_url="http://localhost:8000/v1", api_key="YOUR_KEY")
     response = client.chat.completions.create(
         model="lethe",
-        messages=[
-            {"role": "user", "content": "Analyze the security model of Aave V3"}
-        ],
+        messages=[{"role": "user", "content": "Analyze Aave V3 security"}],
+        stream=True,
     )
-
-    print(response.choices[0].message.content)
+    for chunk in response:
+        if chunk.choices[0].delta.content:
+            print(chunk.choices[0].delta.content, end="")
     ```
 
 === "curl"
 
     ```bash
-    curl -X POST http://localhost:8000/v1/chat/completions \
+    curl -N -X POST http://localhost:8000/v1/chat/completions \
+      -H "Authorization: Bearer YOUR_KEY" \
       -H "Content-Type: application/json" \
       -d '{
         "model": "lethe",
         "messages": [
+          {"role": "system", "content": "Format with academic citations"},
           {"role": "user", "content": "Analyze the security model of Aave V3"}
-        ]
+        ],
+        "stream": true
       }'
     ```
+
+The Chat Completions shim auto-generates an isolated `session_id` per request. For session continuity, pass `X-Session-Id` header.
+
+### Creating a Response (Streaming)
+
+=== "Python (httpx)"
+
+    ```python
+    import httpx
+
+    async with httpx.AsyncClient(timeout=httpx.Timeout(30, read=None)) as client:
+        async with client.stream(
+            "POST",
+            "http://localhost:8000/v1/responses",
+            json={
+                "model": "lethe",
+                "input": [
+                    {"role": "user", "content": "Analyze the security model of Aave V3"}
+                ],
+                "instructions": "Format with academic citations",
+                "stream": True,
+                "background": True,
+                "session_id": "my-session-001",
+            },
+            headers={"Authorization": "Bearer YOUR_KEY"},
+        ) as resp:
+            async for line in resp.aiter_lines():
+                if line.startswith("data: "):
+                    print(line[6:])
+    ```
+
+=== "curl"
+
+    ```bash
+    curl -N -X POST http://localhost:8000/v1/responses \
+      -H "Authorization: Bearer YOUR_KEY" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "model": "lethe",
+        "input": [
+          {"role": "user", "content": "Analyze the security model of Aave V3"}
+        ],
+        "stream": true,
+        "background": true,
+        "session_id": "my-session-001"
+      }'
+    ```
+
+### Resuming a Disconnected Stream
+
+If the connection drops, reconnect using the response ID and last seen
+sequence number:
+
+```bash
+curl -N -H "Authorization: Bearer YOUR_KEY" \
+  "http://localhost:8000/v1/responses/resp_abc123?stream=true&starting_after=15"
+```
+
+The server replays all events after sequence number 15, then continues
+streaming live events. This makes multi-hour sessions resilient to
+transient network failures.
+
+### Event Wire Format
+
+Each SSE event includes a type and sequence number:
+
+```
+event: response.created
+data: {"type":"response.created","sequence_number":0,"response":{"id":"resp_...","status":"queued"}}
+
+event: response.in_progress
+data: {"type":"response.in_progress","sequence_number":1,"response":{"id":"resp_...","status":"in_progress"}}
+
+event: lethe:progress
+data: {"type":"lethe:progress","sequence_number":3,"detail":"Iteration 12/50 — processing evidence"}
+
+event: response.output_text.delta
+data: {"type":"response.output_text.delta","sequence_number":5,"delta":"...content..."}
+
+event: response.completed
+data: {"type":"response.completed","sequence_number":42,"response":{"id":"resp_...","status":"completed"}}
+
+data: [DONE]
+```
+
+The `lethe:progress` events provide real-time visibility into the research
+loop (iteration counts, headings being written, sources found). These use
+the Open Responses vendor-prefix extension mechanism.
+
+### Non-Streaming (Synchronous)
+
+Set `"stream": false` to block until the response completes:
+
+```bash
+curl -X POST http://localhost:8000/v1/responses \
+  -H "Authorization: Bearer YOUR_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "model": "lethe",
+    "input": [{"role": "user", "content": "Analyze Aave V3 security"}],
+    "stream": false,
+    "session_id": "my-session-001"
+  }'
+```
 
 ### Message Role Semantics
 
 The system processes the **last user message** as the research goal --- the content that drives task decomposition, embedding algebra, and convergence. **System messages** are separated and preserved as output formatting instructions for the final composition LLM call only; they never enter the embedding algebra or influence research navigation.
 
-### Streaming
+### Streaming Resilience
 
-Set `"stream": true` in the request for SSE-based streaming. The response follows the OpenAI SSE format: a role chunk, then a content chunk containing the full assembled answer, a stop chunk, and a `[DONE]` sentinel. The research session runs to completion before any content is emitted --- the client receives the role marker immediately, then waits while the agent iterates, and finally receives the full answer in a single content chunk.
+The server emits SSE comment heartbeats (`: ping`) every 15 seconds during
+idle periods.  This prevents Nginx and other reverse proxies from killing
+the connection due to read timeouts.  Combined with sequence-numbered events
+and the `GET /v1/responses/{id}` reconnection endpoint, multi-hour sessions
+survive proxy restarts, network blips, and client reconnections without
+losing any data.
 
-If an upstream service fails during a streaming session, the error is delivered as an SSE `data:` payload with an `error` object (type `dependency_error` or `internal_error`) rather than an HTTP status code --- the SSE connection is already open at that point. Clients should check for `error` fields in the streamed JSON.
+Response state is held in-memory for 30 minutes after completion, providing
+a generous window for late reconnections.  After TTL expiry, the response
+buffer is garbage-collected.
 
 ### Concurrency
 
-The server enforces a single-agent lock via `asyncio.Lock`. If a session is already running, subsequent requests receive HTTP 429 (`Agent is busy --- retry later`) for non-streaming requests, or an SSE error payload for streaming requests. This prevents resource contention on the LLM, embedding model, and Neo4j database. The lock is in-process and resets on container restart.
+The server uses an in-memory FIFO queue with a configurable capacity (`LETHE_QUEUE_SIZE`, default 64). A single worker drains the queue sequentially — one research session at a time — ensuring exclusive access to the LLM, embedding model, and Neo4j database. Multiple clients can submit requests concurrently; each receives an immediate streaming response that shows queue position, then transitions to live progress when the job starts.
 
-The `GET /v1/models` and `GET /health` endpoints are always available regardless of lock state.
+Per-key limits (`LETHE_PER_KEY_MAX_QUEUED`, default 3) prevent any single client from monopolizing the queue. When the queue is full, HTTP 429 is returned.
+
+The `GET /v1/queue`, `GET /v1/models`, and `GET /health` endpoints are always available regardless of queue state.
+
+### Queue Management
+
+Check queue status:
+
+```bash
+curl -H "Authorization: Bearer YOUR_KEY" http://localhost:8000/v1/queue
+```
+
+Response shows all queued items with positions and ownership:
+
+```json
+{
+  "queue": [
+    {"position": 1, "response_id": "resp_abc...", "status": "in_progress", "own": true},
+    {"position": 2, "response_id": "resp_def...", "status": "queued", "own": false}
+  ],
+  "total": 2
+}
+```
+
+Cancel a queued or in-progress response:
+
+```bash
+curl -X POST -H "Authorization: Bearer YOUR_KEY" \
+  http://localhost:8000/v1/responses/resp_abc123/cancel
+```
+
+### Open WebUI Configuration
+
+To use Lethe with [Open WebUI](https://github.com/open-webui/open-webui), add it as an OpenAI-compatible connection:
+
+1. Go to **Admin Panel → Connections → OpenAI API**
+2. Set **Base URL**: `http://lethe:8000/v1`
+3. Set **API Key**: one of your `LETHE_API_KEYS` values
+4. The `lethe` model will appear in the model selector
+
+Open WebUI uses the Chat Completions API, which Lethe fully supports including streaming, system prompts, and proper SSE formatting.
+
+---
+
+## Nginx Reverse Proxy Configuration
+
+When deploying Lethe behind Nginx, use the following configuration to
+support long-lived SSE streams:
+
+```nginx
+location /v1/responses {
+    proxy_pass http://lethe:8000;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+
+    # Disable buffering — SSE events must flow immediately
+    proxy_buffering off;
+    proxy_cache off;
+    chunked_transfer_encoding off;
+    add_header X-Accel-Buffering no;
+
+    # 24h read timeout — server heartbeats every 15s keep the connection alive;
+    # this is just a safety net for truly idle connections
+    proxy_read_timeout 86400s;
+    proxy_send_timeout 86400s;
+}
+
+location /v1/chat/completions {
+    proxy_pass http://lethe:8000;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+    proxy_set_header X-Real-IP $remote_addr;
+    proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+
+    proxy_buffering off;
+    proxy_cache off;
+    chunked_transfer_encoding off;
+    add_header X-Accel-Buffering no;
+
+    proxy_read_timeout 86400s;
+    proxy_send_timeout 86400s;
+}
+
+location /v1/ {
+    proxy_pass http://lethe:8000;
+    proxy_http_version 1.1;
+    proxy_set_header Connection "";
+    proxy_set_header Host $host;
+}
+
+location /health {
+    proxy_pass http://lethe:8000;
+    proxy_read_timeout 5s;
+}
+```
+
+Key points:
+- `proxy_buffering off` and `X-Accel-Buffering no` ensure SSE events are not
+  buffered by Nginx and reach the client immediately.
+- `proxy_read_timeout 86400s` (24 hours) prevents Nginx from killing the
+  connection during long research sessions.  The server's 15-second heartbeats
+  ensure the connection is never truly idle from Nginx's perspective.
+- `proxy_http_version 1.1` with an empty `Connection` header enables HTTP
+  keep-alive between Nginx and the upstream, allowing proper SSE delivery.
 
 ---
 
@@ -349,7 +595,8 @@ The `GET /v1/models` and `GET /health` endpoints are always available regardless
 
 | Symptom | Cause | Resolution |
 |---------|-------|------------|
-| HTTP 429 on every request | A previous session is still running or crashed without releasing the lock | Restart the `lethe` container; the lock is in-process and resets on restart |
+| HTTP 429 on every request | Queue is full or per-key limit reached | Check `GET /v1/queue` for current state; increase `LETHE_QUEUE_SIZE` or `LETHE_PER_KEY_MAX_QUEUED`; cancel stalled jobs via `POST /v1/responses/{id}/cancel` |
+| HTTP 401 | Invalid or missing API key | Set `Authorization: Bearer <key>` header; verify key is in `LETHE_API_KEYS` env var |
 | `ConnectionRefusedError` to Neo4j | Neo4j not ready or wrong URI | Check `docker compose logs neo4j` for startup; verify `LETHE_NEO4J_URI` matches the Bolt port (7687) |
 | `CUDA out of memory` / ROCm allocation failure | Total VRAM exceeds GPU capacity (~22.7 GB for LLM+embed+NLI) | Reduce context size in llama-cpp flags, or use a smaller quantization |
 | Embedding requests timeout (300s) | Large batch with slow GPU, or llama-cpp-embed not responding | Check `docker compose logs llama-cpp-embed`; increase `embed.timeout_s` in config; verify GPU is assigned |
