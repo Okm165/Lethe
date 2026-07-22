@@ -1,7 +1,7 @@
 """Graph reads and in-memory derivations.
 
 Neo4j reads: ready_set, get_snapshot, get_children, get_all_nodes_map,
-get_adjacency_map, get_all_edges.
+get_all_edges.
 
 In-memory derivations: extract_evidence_data (embedding matrices for
 signals), detect_cycles, task_depth_weights, typed iterators.
@@ -179,44 +179,6 @@ async def get_all_nodes_map(
     return nodes
 
 
-async def get_adjacency_map(
-    tx: Tx,
-    session_id: str = "",
-) -> dict[NodeId, tuple[NodeId, ...]]:
-    """Build adjacency list for PPR expansion.
-
-    Bidirectional edges for PRODUCED and SUBTASK_OF (evidence can reach
-    its parent task and siblings via task hub). Forward-only for other
-    types. Self-loops and SIMILAR_TO excluded (SIMILAR_TO handled separately
-    via NLI-weighted transition kernels in ``expand``).
-    """
-    if session_id:
-        result = await tx.run(
-            "MATCH (a:Node)-[r]->(b:Node)"
-            " WHERE a.session_id = $sid AND ($sid = '' OR b.session_id = $sid)"
-            " RETURN a.id AS src, b.id AS tgt, type(r) AS rtype",
-            sid=session_id,
-        )
-    else:
-        result = await tx.run(
-            "MATCH (a:Node)-[r]->(b:Node) RETURN a.id AS src, b.id AS tgt, type(r) AS rtype"
-        )
-    _KNOWN_RTYPES = frozenset(et.value for et in EdgeType)
-    adj: dict[NodeId, list[NodeId]] = {}
-    async for record in result:
-        src = NodeId(str(record["src"]))
-        tgt = NodeId(str(record["tgt"]))
-        rtype = str(record["rtype"])
-        if rtype not in _KNOWN_RTYPES:
-            continue
-        if rtype == EdgeType.SIMILAR_TO.value or src == tgt:
-            continue
-        adj.setdefault(src, []).append(tgt)
-        if rtype in (EdgeType.SUBTASK_OF.value, EdgeType.PRODUCED.value):
-            adj.setdefault(tgt, []).append(src)
-    return {k: tuple(v) for k, v in adj.items()}
-
-
 async def get_all_edges(tx: Tx, session_id: str = "") -> tuple[Edge, ...]:
     """Fetch all edges in a single Cypher query.
 
@@ -225,7 +187,7 @@ async def get_all_edges(tx: Tx, session_id: str = "") -> tuple[Edge, ...]:
     if session_id:
         result = await tx.run(
             "MATCH (a:Node)-[r]->(b:Node)"
-            " WHERE a.session_id = $sid AND ($sid = '' OR b.session_id = $sid)"
+            " WHERE a.session_id = $sid AND b.session_id = $sid"
             " RETURN a.id AS src, b.id AS tgt, type(r) AS etype, properties(r) AS props",
             sid=session_id,
         )
