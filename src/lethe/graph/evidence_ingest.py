@@ -57,11 +57,12 @@ _MAX_CHUNKS_PER_PAGE: Final[int] = 300
 _CHUNK_GROWTH_STEP: Final[int] = 200
 """Increment to max_chars when chunk count exceeds _MAX_CHUNKS_PER_PAGE."""
 
-GATE_REJECTION_THRESHOLD: Final[float] = 0.35
+GATE_REJECTION_THRESHOLD: Final[float] = 0.50
 """Hard rejection floor for soft_gate output. Evidence with gate value
 below this is discarded entirely (not just attenuated). With ga_floor=0.62
-and temperature=10, this rejects evidence with GA < ~0.56, eliminating
-completely irrelevant content that passes the length filter.
+and temperature=10, this rejects evidence with GA below the floor itself,
+eliminating topically irrelevant content (e.g. shared temporal markers
+but unrelated subject matter).
 
 Public: shared with apply_ops.py synthesis gating."""
 
@@ -86,17 +87,6 @@ NORM_UPPER_BOUND: Final[float] = 1.1
 """Embeddings with L2 norm above this trigger anomaly warning.
 
 Public: shared with main.py bootstrap checks."""
-
-_MIN_EVIDENCE_CHARS: Final[int] = MIN_EVIDENCE_CHARS
-"""Alias for the centralized constant in chunk.py.
-
-Short fragments (< 60 chars) produce unreliable embeddings due to
-dimensional concentration in high-D space — random short text gets
-cosine ~0.1-0.3 with any target, mapping to GA 0.55-0.65 after
-normalization. This spurious GA allows irrelevant snippets through
-the soft gate. Enforcing a length minimum eliminates this class of
-noise without affecting genuine evidence (which is always longer).
-"""
 
 _EVIDENCE_HEADER_RE: Final = re.compile(r"^(\[.*?\]\(https?://[^)]+\)):\s*")
 
@@ -326,11 +316,11 @@ async def ingest_evidence(
     fp_text = body or content
     chunk_text = body or content
 
-    if len(chunk_text.strip()) < _MIN_EVIDENCE_CHARS:
+    if len(chunk_text.strip()) < MIN_EVIDENCE_CHARS:
         log.debug(
             "INGEST_TOO_SHORT: body_len=%d min=%d src=%s",
             len(chunk_text.strip()),
-            _MIN_EVIDENCE_CHARS,
+            MIN_EVIDENCE_CHARS,
             source_description[:60],
         )
         return ()
@@ -472,7 +462,7 @@ async def _ingest_multi(
             continue
         _, body = split_evidence_header(chunk_text)
         raw_body = (body or chunk_text).strip()
-        if len(raw_body) < _MIN_EVIDENCE_CHARS:
+        if len(raw_body) < MIN_EVIDENCE_CHARS:
             n_short += 1
             continue
         fp = content_fingerprint(body or chunk_text)
@@ -487,7 +477,7 @@ async def _ingest_multi(
             "INGEST_SHORT_CHUNKS: %d/%d chunks below min=%d src=%s",
             n_short,
             len(chunks),
-            _MIN_EVIDENCE_CHARS,
+            MIN_EVIDENCE_CHARS,
             source_description[:60],
         )
     if n_hash_dedup > 0:
@@ -556,7 +546,6 @@ async def _ingest_multi(
 
     nodes: list[EvidenceNode] = []
     for idx, chunk_text in enumerate(unique_chunks):
-        _, body = split_evidence_header(chunk_text)
         fp = precomputed_fps[idx]
         if float(gates[idx]) < GATE_REJECTION_THRESHOLD:
             content_hashes.add(fp)
