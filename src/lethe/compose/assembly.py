@@ -55,9 +55,9 @@ _COMPOSE_BASE: Final[str] = (
     "state a specific fact drawn from an excerpt, attribute it inline with a markdown "
     "link so every claim is traceable. Commit exact values rather than hedging.\n\n"
     "COVERAGE RULE: Every section below represents a distinct research dimension. "
-    "You MUST address every section, even briefly. If a section seems off-topic, "
-    "state so explicitly rather than omitting it — silent omission produces "
-    "incomplete answers.\n\n"
+    "Address each section that is relevant to the user's question. If a section's "
+    "evidence is clearly tangential or unrelated, omit it entirely — concise "
+    "relevance beats forced completeness.\n\n"
     "Use markdown headers for structure. Never fabricate data that isn't in the sources."
 )
 
@@ -95,9 +95,6 @@ _MMR_LAMBDA: Final[float] = 0.7
 """MMR relevance-diversity tradeoff (Carbonell & Goldstein 1998).
 Higher values favor relevance; lower values favor diversity."""
 
-_ASSEMBLY_NLI_CONTRA_FN = deberta_contra_baseline
-"""DeBERTa contradiction baseline for assembly-time NLI quality scoring.
-Delegates to the confidence-adaptive function in graph.schema."""
 
 _ASSEMBLY_NLI_WEIGHT: Final[float] = 0.3
 """Blend weight for NLI quality in assembly evidence ranking.
@@ -131,7 +128,7 @@ def _compute_nli_quality(
     for sup, con, conf, equiv, indep in neighbors:
         engagement = 1.0 - indep
         total_sup += sup * conf * engagement
-        total_con_excess += max(0.0, con - _ASSEMBLY_NLI_CONTRA_FN(conf)) * conf * engagement
+        total_con_excess += max(0.0, con - deberta_contra_baseline(conf)) * conf * engagement
         total_equiv += equiv * conf * engagement
         total_conf += conf * engagement
 
@@ -170,6 +167,23 @@ def _build_assembly_nli_index(
     return result
 
 
+def _rank_by_nli_strength(
+    evs: list[EvidenceNode],
+    nli_data: dict[NodeId, list[tuple[float, float, float, float, float]]] | None,
+    limit: int,
+) -> list[EvidenceNode]:
+    """Rank evidence by NLI-modulated strength, returning top `limit` items."""
+    if nli_data:
+        scored = []
+        for ev in evs:
+            nli_q = _compute_nli_quality(ev.id, nli_data)
+            blended = (1.0 - _ASSEMBLY_NLI_WEIGHT) * ev.strength + _ASSEMBLY_NLI_WEIGHT * nli_q
+            scored.append((blended, ev))
+        scored.sort(key=lambda x: x[0], reverse=True)  # pyright: ignore[reportUnknownLambdaType]
+        return [ev for _, ev in scored[:limit]]
+    return sorted(evs, key=lambda e: e.strength, reverse=True)[:limit]
+
+
 def _evidence_appendix(
     evs: list[EvidenceNode],
     nli_neighbors: dict[NodeId, list[tuple[float, float, float, float, float]]] | None = None,
@@ -182,16 +196,7 @@ def _evidence_appendix(
     otherwise by raw strength. This prevents vocabulary-collision
     noise from dominating the appendix.
     """
-    if nli_neighbors:
-        scored = []
-        for ev in evs:
-            nli_q = _compute_nli_quality(ev.id, nli_neighbors)
-            blended = (1.0 - _ASSEMBLY_NLI_WEIGHT) * ev.strength + _ASSEMBLY_NLI_WEIGHT * nli_q
-            scored.append((blended, ev))
-        scored.sort(key=lambda x: x[0], reverse=True)  # pyright: ignore[reportUnknownLambdaType]
-        top = [ev for _, ev in scored[:_EVIDENCE_APPENDIX_COUNT]]
-    else:
-        top = sorted(evs, key=lambda e: e.strength, reverse=True)[:_EVIDENCE_APPENDIX_COUNT]
+    top = _rank_by_nli_strength(evs, nli_neighbors, _EVIDENCE_APPENDIX_COUNT)
     lines = [_evidence_line(ev, _EVIDENCE_APPENDIX_CHARS) for ev in top]
     return "\n[Source data]\n" + "\n".join(lines)
 
@@ -247,15 +252,7 @@ def collect_sections(
 
     def _nli_ranked_evidence(evs: list[EvidenceNode]) -> list[EvidenceNode]:
         """Rank evidence by NLI-modulated strength for leaf evidence sections."""
-        if nli_index:
-            scored = []
-            for ev in evs:
-                nli_q = _compute_nli_quality(ev.id, nli_index)
-                blended = (1.0 - _ASSEMBLY_NLI_WEIGHT) * ev.strength + _ASSEMBLY_NLI_WEIGHT * nli_q
-                scored.append((blended, ev))
-            scored.sort(key=lambda x: x[0], reverse=True)  # pyright: ignore[reportUnknownLambdaType]
-            return [ev for _, ev in scored[:_MAX_EVIDENCE_PER_TASK]]
-        return sorted(evs, key=lambda e: e.strength, reverse=True)[:_MAX_EVIDENCE_PER_TASK]
+        return _rank_by_nli_strength(evs, nli_index, _MAX_EVIDENCE_PER_TASK)
 
     sections: list[tuple[TaskNode, str]] = []
     visited: set[NodeId] = set()
@@ -281,7 +278,7 @@ def collect_sections(
             if node.result_summary:
                 content = node.result_summary
                 if evs:
-                    content += _evidence_appendix(evs, nli_index or None)
+                    content += _evidence_appendix(evs, nli_index)
                 sections.append((node, content))
             elif evs:
                 top = _nli_ranked_evidence(evs)
@@ -293,7 +290,7 @@ def collect_sections(
             content = node.result_summary
             evs = produced_by.get(node_id, [])
             if evs:
-                content += _evidence_appendix(evs, nli_index or None)
+                content += _evidence_appendix(evs, nli_index)
             sections.append((node, content))
             return
 
@@ -394,7 +391,6 @@ async def assemble_answer(
     raw_budget = int(config.llm_server.n_ctx * config.context.context_ratio)
     sys_overhead = estimate_tokens(
         _COMPOSE_BASE
-        + _PART_FIRST
         + (f"\n\nOUTPUT FORMAT:\n{system_instructions}" if system_instructions else "")
     )
     completion_reserve = min(4096, raw_budget // 3)
