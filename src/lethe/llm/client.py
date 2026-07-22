@@ -456,7 +456,14 @@ class HttpLLMClient:
         total_completion += llm_resp.completion_tokens
 
         parse_result = parser(llm_resp.response_text)
-        if parse_result.operations and not parse_result.diagnostics:
+        if parse_result.operations:
+            if parse_result.diagnostics:
+                log.info(
+                    "STRUCTURED_PARTIAL: %d ops usable, %d dropped (first=%s)",
+                    len(parse_result.operations),
+                    len(parse_result.diagnostics),
+                    parse_result.diagnostics[0].suggestion[:120],
+                )
             return StructuredResult(
                 llm_response=llm_resp,
                 parse_result=parse_result,
@@ -468,23 +475,14 @@ class HttpLLMClient:
         error_block = format_errors_for_retry(parse_result.diagnostics)
         if parse_result.diagnostics:
             log.warning(
-                "STRUCTURED_PARSE_FAIL: n_diags=%d n_ops=%d first=%s",
+                "STRUCTURED_PARSE_FAIL: n_diags=%d first=%s",
                 len(parse_result.diagnostics),
-                len(parse_result.operations),
                 parse_result.diagnostics[0].suggestion[:200],
             )
             log.debug(
                 "STRUCTURED_RAW_RESPONSE: len=%d preview=%s",
                 len(llm_resp.response_text),
                 repr(llm_resp.response_text[:500]),
-            )
-        if parse_result.operations and not parse_result.diagnostics:
-            return StructuredResult(
-                llm_response=llm_resp,
-                parse_result=parse_result,
-                total_prompt_tokens=total_prompt,
-                total_completion_tokens=total_completion,
-                attempts=1,
             )
 
         last_parse = parse_result
@@ -499,7 +497,7 @@ class HttpLLMClient:
                 max_repair_attempts,
                 delay,
             )
-            repair_user = error_block
+            repair_user = f"{user}\n\n---\n\n{error_block}"
             try:
                 repair_resp = await self.complete(
                     system,
@@ -516,7 +514,7 @@ class HttpLLMClient:
             repair_parsed = parser(repair_resp.response_text)
             last_parse = repair_parsed
             last_resp = repair_resp
-            if repair_parsed.operations and not repair_parsed.diagnostics:
+            if repair_parsed.operations:
                 log.info(
                     "STRUCTURED_REPAIR: recovered %d ops on attempt %d",
                     len(repair_parsed.operations),
@@ -532,19 +530,11 @@ class HttpLLMClient:
 
             error_block = format_errors_for_retry(repair_parsed.diagnostics)
 
-        if last_parse.operations:
-            log.warning(
-                "STRUCTURED_REPAIR: exhausted %d attempts — returning partial (%d ops, %d diags)",
-                max_repair_attempts,
-                len(last_parse.operations),
-                len(last_parse.diagnostics),
-            )
-        else:
-            log.error(
-                "STRUCTURED_REPAIR: exhausted %d attempts — last_errors=[%s]",
-                max_repair_attempts,
-                "; ".join(d.suggestion[:60] for d in last_parse.diagnostics[:3]),
-            )
+        log.error(
+            "STRUCTURED_REPAIR: exhausted %d attempts — last_errors=[%s]",
+            max_repair_attempts,
+            "; ".join(d.suggestion[:60] for d in last_parse.diagnostics[:3]),
+        )
         return StructuredResult(
             llm_response=last_resp,
             parse_result=last_parse,
