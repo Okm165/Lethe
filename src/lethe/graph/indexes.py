@@ -118,6 +118,11 @@ _ORPHAN_MIN_EVIDENCE: Final[int] = 100
 Prevents threshold lowering in cold-start scenarios where singletons
 are expected (few nodes, nothing to connect yet)."""
 
+_CONFIDENCE_COMMIT_FLOOR: Final[float] = 0.3
+"""Minimum NLI confidence for edge creation. Edges below this threshold
+provide negligible PPR signal and waste graph storage. Matches the pruning
+threshold used in one-shot Cypher cleanup."""
+
 _NLI_HEALTH_HIGH_CONTRA: Final[float] = 0.22
 """Baseline-corrected contradiction excess above which an edge is flagged.
 With the recalibrated baseline (0.15) for cosine-filtered pairs, excess
@@ -376,18 +381,52 @@ rather than independent corroboration, but still meaningfully signals
 that evidence is well-grounded in the knowledge graph."""
 
 
+_bidi_fallback_logged = False
+
+
 async def _classify_chunk(
     pairs: list[tuple[str, str]],
     client: httpx.AsyncClient,
 ) -> list[NliScores]:
-    """Classify one batch chunk via concurrent fwd + bwd /classify_batch calls.
+    """Classify one batch chunk via bidirectional NLI endpoint.
 
-    Each direction is fetched independently; if one fails, the other
-    still contributes scores (failed direction uses neutral defaults).
+    Uses /classify_bidirectional for single-pass fwd+bwd classification,
+    halving HTTP round-trips. Falls back to dual /classify_batch calls
+    if the bidirectional endpoint is unavailable.
     """
-    fwd_payload = [{"premise": a, "hypothesis": b} for a, b in pairs]
-    bwd_payload = [{"premise": b, "hypothesis": a} for a, b in pairs]
+    global _bidi_fallback_logged
     n = len(pairs)
+    payload = [{"premise": a, "hypothesis": b} for a, b in pairs]
+
+    try:
+        resp = await client.post("/classify_bidirectional", json={"pairs": payload})
+        if resp.status_code == 404:
+            raise httpx.HTTPStatusError("not found", request=resp.request, response=resp)
+        resp.raise_for_status()
+        items = resp.json()
+        if len(items) != n:
+            raise ValueError(f"NLI bidi response length mismatch: sent {n}, got {len(items)}")
+        scores: list[NliScores] = []
+        for item in items:
+            if item.get("oom", False):
+                scores.append(_ZERO_SCORES)
+                continue
+            fwd_s = item["fwd"]
+            bwd_s = item["bwd"]
+            e_f, n_f, c_f = fwd_s["entailment"], fwd_s["neutral"], fwd_s["contradiction"]
+            e_b, n_b, c_b = bwd_s["entailment"], bwd_s["neutral"], bwd_s["contradiction"]
+            scores.append(_reduce_bidi(e_f, n_f, c_f, e_b, n_b, c_b))
+        return scores
+    except (httpx.HTTPStatusError, httpx.HTTPError, OSError, KeyError, ValueError) as exc:
+        if not _bidi_fallback_logged:
+            log.info(
+                "NLI_BIDI_UNAVAILABLE: %s — falling back to dual classify_batch",
+                type(exc).__name__,
+            )
+            _bidi_fallback_logged = True
+
+    fwd_payload = payload
+    bwd_payload = [{"premise": b, "hypothesis": a} for a, b in pairs]
     neutral = [_NEUTRAL_TRIPLE] * n
 
     fwd_raw, bwd_raw = await asyncio.gather(
@@ -404,55 +443,48 @@ async def _classify_chunk(
     if isinstance(fwd_raw, BaseException) and isinstance(bwd_raw, BaseException):
         return [_ZERO_SCORES] * n
 
-    scores: list[NliScores] = []
+    scores = []
     for fwd, bwd in zip(fwd_resp, bwd_resp, strict=True):
         e_f, n_f, c_f = fwd
         e_b, n_b, c_b = bwd
-
-        conf = clamp01(1.0 - max(n_f, n_b))
-
-        # Raw directional signals before normalization.
-        # support captures the best entailment direction.
-        # equivalence captures bidirectional agreement (geometric mean
-        # of both entailments — sqrt(e_f·e_b)).
-        # contradiction uses the conservative min to avoid false positives.
-        # independence uses min (both directions must agree on neutrality).
-        sup_raw = max(0.0, max(e_f, e_b))
-        con_raw = max(0.0, min(c_f, c_b))
-        indep_raw = max(0.0, min(n_f, n_b))
-        equiv_raw = _math.sqrt(max(0.0, e_f) * max(0.0, e_b))
-
-        # Normalize to proper probability simplex (sum = 1.0).
-        # The raw reductions (max, min, geometric mean) over two
-        # 3-category probability vectors do NOT naturally partition
-        # the probability space — support + equivalence can reach ~2.0
-        # when both directions strongly entail (observed max: 1.98).
-        # Normalization preserves all proportional relationships while
-        # guaranteeing the simplex constraint that simplex_purity,
-        # directional_strength, and all downstream consumers require.
-        # Confidence is kept separate (not normalized) since it measures
-        # absolute classifier certainty, not a directional category.
-        simplex_total = sup_raw + con_raw + indep_raw + equiv_raw
-        if simplex_total > 1e-8:
-            inv_total = 1.0 / simplex_total
-            sup = clamp01(sup_raw * inv_total)
-            con = clamp01(con_raw * inv_total)
-            indep = clamp01(indep_raw * inv_total)
-            equiv = clamp01(equiv_raw * inv_total)
-        else:
-            sup = con = equiv = 0.0
-            indep = 1.0
-
-        scores.append(
-            NliScores(
-                support=sup,
-                contradiction=con,
-                confidence=conf,
-                independence=indep,
-                equivalence=equiv,
-            )
-        )
+        scores.append(_reduce_bidi(e_f, n_f, c_f, e_b, n_b, c_b))
     return scores
+
+
+def _reduce_bidi(
+    e_f: float,
+    n_f: float,
+    c_f: float,
+    e_b: float,
+    n_b: float,
+    c_b: float,
+) -> NliScores:
+    """Reduce bidirectional NLI probabilities to edge scores."""
+    conf = clamp01(1.0 - max(n_f, n_b))
+
+    sup_raw = max(0.0, max(e_f, e_b))
+    con_raw = max(0.0, min(c_f, c_b))
+    indep_raw = max(0.0, min(n_f, n_b))
+    equiv_raw = _math.sqrt(max(0.0, e_f) * max(0.0, e_b))
+
+    simplex_total = sup_raw + con_raw + indep_raw + equiv_raw
+    if simplex_total > 1e-8:
+        inv_total = 1.0 / simplex_total
+        sup = clamp01(sup_raw * inv_total)
+        con = clamp01(con_raw * inv_total)
+        indep = clamp01(indep_raw * inv_total)
+        equiv = clamp01(equiv_raw * inv_total)
+    else:
+        sup = con = equiv = 0.0
+        indep = 1.0
+
+    return NliScores(
+        support=sup,
+        contradiction=con,
+        confidence=conf,
+        independence=indep,
+        equivalence=equiv,
+    )
 
 
 async def _batch_request(
@@ -638,6 +670,24 @@ def _blocked_matrix_candidates(
         flat_sims = flat_sims[involves_new]
         flat_a = flat_a[involves_new]
         flat_b = flat_b[involves_new]
+
+    if len(flat_sims) > n * _MAX_DEGREE:
+        degree_a: dict[int, int] = {}
+        degree_b: dict[int, int] = {}
+        order = np.argsort(-flat_sims)
+        keep_mask = np.zeros(len(flat_sims), dtype=bool)
+        for idx in order:
+            a_idx = int(flat_a[idx])
+            b_idx = int(flat_b[idx])
+            da = degree_a.get(a_idx, 0)
+            db = degree_b.get(b_idx, 0)
+            if da < _MAX_DEGREE and db < _MAX_DEGREE:
+                keep_mask[idx] = True
+                degree_a[a_idx] = da + 1
+                degree_b[b_idx] = db + 1
+        flat_sims = flat_sims[keep_mask]
+        flat_a = flat_a[keep_mask]
+        flat_b = flat_b[keep_mask]
 
     candidates = [
         (float(flat_sims[k]), node_ids[int(flat_a[k])], node_ids[int(flat_b[k])])
@@ -1109,6 +1159,7 @@ async def prepare_similar_sync(
     typed_edges: tuple[Edge, ...] = (),
     *,
     prev_evidence_ids: frozenset[str] | None = None,
+    session_id: str = "",
 ) -> SimilarSyncPlan:
     """Phase 1: read graph state and compute which edges need NLI.
 
@@ -1177,11 +1228,22 @@ async def prepare_similar_sync(
 
     t_pairs = _time.monotonic() - t0
 
-    result = await tx.run(
-        "MATCH (a:Node)-[r:SIMILAR_TO]->(b:Node) "
-        "RETURN a.id AS src, b.id AS tgt, r.similarity AS sim, r.confidence AS conf, "
-        "r.support AS sup, r.contradiction AS con, r.independence AS indep, r.equivalence AS equiv"
-    )
+    if session_id:
+        result = await tx.run(
+            "MATCH (a:Node)-[r:SIMILAR_TO]->(b:Node) "
+            "WHERE a.session_id = $sid AND b.session_id = $sid "
+            "RETURN a.id AS src, b.id AS tgt, r.similarity AS sim, "
+            "r.confidence AS conf, r.support AS sup, r.contradiction AS con, "
+            "r.independence AS indep, r.equivalence AS equiv",
+            sid=session_id,
+        )
+    else:
+        result = await tx.run(
+            "MATCH (a:Node)-[r:SIMILAR_TO]->(b:Node) "
+            "RETURN a.id AS src, b.id AS tgt, r.similarity AS sim, "
+            "r.confidence AS conf, r.support AS sup, r.contradiction AS con, "
+            "r.independence AS indep, r.equivalence AS equiv"
+        )
     existing_keys: set[tuple[str, str]] = set()
     existing_sim: dict[tuple[str, str], float] = {}
     existing_props: dict[tuple[str, str], EdgeProps] = {}
@@ -1245,7 +1307,21 @@ async def prepare_similar_sync(
             _CONNECTIVITY_RETRY_RATIO,
             retry_threshold,
         )
-        desired = compute_similar_pairs(all_nodes, retry_threshold, typed_edges)
+        retry_edges = compute_similar_pairs(all_nodes, retry_threshold, typed_edges)
+        if incremental_ids is not None:
+            existing_desired_keys = {(str(e.src), str(e.tgt)) for e in desired}
+            extra = tuple(
+                e for e in retry_edges if (str(e.src), str(e.tgt)) not in existing_desired_keys
+            )
+            desired = desired + extra
+            log.info(
+                "SIMILAR_CONNECTIVITY_MERGE: kept=%d added=%d total=%d",
+                len(desired) - len(extra),
+                len(extra),
+                len(desired),
+            )
+        else:
+            desired = retry_edges
 
     desired_keys: set[tuple[str, str]] = set()
     for edge in desired:
@@ -1412,6 +1488,16 @@ async def commit_similar_sync(
 ) -> int:
     """Phase 3: write enriched edges — short transaction, no HTTP calls."""
     t0 = _time.monotonic()
+    n_before = len(desired)
+    desired = tuple(e for e in desired if e.props.confidence >= _CONFIDENCE_COMMIT_FLOOR)
+    n_gated = n_before - len(desired)
+    if n_gated > 0:
+        log.debug(
+            "COMMIT_CONFIDENCE_GATE: filtered %d/%d edges below %.2f",
+            n_gated,
+            n_before,
+            _CONFIDENCE_COMMIT_FLOOR,
+        )
     full_upsert = [
         {
             "src": str(e.src),
@@ -1880,7 +1966,6 @@ async def _enrich_with_nli(
 
     pairs: list[tuple[str, str]] = []
     pair_indices: list[int] = []
-    no_text_indices: set[int] = set()
     n_skipped_no_text = 0
     cap_hit = False
     for idx, e in ranked:
@@ -1896,7 +1981,6 @@ async def _enrich_with_nli(
             pair_indices.append(idx)
         else:
             n_skipped_no_text += 1
-            no_text_indices.add(idx)
 
     n_backlog = len(edges) - len(pairs) - n_skipped_no_text
     if n_backlog > 0 or n_skipped_no_text > 0:
