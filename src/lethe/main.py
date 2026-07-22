@@ -2,7 +2,7 @@
 
 :func:`run` is the single entry point — takes a goal string, returns a final
 answer. The HTTP server in :mod:`lethe.server` is the adapter that exposes
-this over the OpenAI chat completions wire format.
+this over the Open Responses API wire format with resumable streaming.
 
 Bootstrap: connect Neo4j, create root task, load tools.
 Assembly delegated to :mod:`lethe.compose.assembly`.
@@ -11,6 +11,7 @@ Assembly delegated to :mod:`lethe.compose.assembly`.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import time
 from pathlib import Path
@@ -131,7 +132,7 @@ async def _probe_health(base_url: str) -> bool:
                     if resp.is_success:
                         return True
         except (OSError, httpx.HTTPError) as exc:
-            log.warning(
+            log.debug(
                 "HEALTH_PROBE_FAIL: url=%s err=%s(%s)",
                 url,
                 type(exc).__name__,
@@ -148,7 +149,7 @@ async def _finalize_tasks_only(
     """Mark non-terminal tasks DONE and fill missing embeddings.
 
     Lightweight finalization that runs in the session's finally block.
-    Skips ``sync_similar_edges`` because that is O(n²) for similarity +
+    Skips similarity sync because that is O(n²) for similarity +
     O(50K) for NLI enrichment — 600s+ at scale. The next session's
     ``prepare_similar_sync`` handles edge sync incrementally.
     """
@@ -235,7 +236,8 @@ async def run(
         config.llm_server.n_ctx,
     )
 
-    _emit("Preparing workspace")
+    _emit("Initializing research session")
+
     driver = connect_neo4j(config.neo4j)
     store = GraphStore(driver, session_id=session_id)
     llm: LLMClient | None = None
@@ -247,6 +249,7 @@ async def run(
 
     try:
         await store.initialize()
+        _emit("Connected to knowledge graph")
 
         inner_embed = HttpEmbedClient(config.embed_server)
         if not await _probe_health(config.embed_server.base_url):
@@ -273,6 +276,8 @@ async def run(
                 "HEALTH_SEARXNG_UNAVAIL: SearXNG at %s unreachable — web research will fail",
                 config.searxng.base_url,
             )
+
+        _emit("Models ready, preparing research")
 
         n_deleted = await store.reset_tasks()
         if n_deleted:
@@ -328,8 +333,11 @@ async def run(
 
         _prompt_path = Path(__file__).parent / "config" / "system_prompt.din"
         system_prefix = _prompt_path.read_text()
+        from datetime import date as _date
+
+        system_prefix += f"\n\nToday's date: {_date.today().isoformat()}\n"
         system_prefix += (
-            f"\n\nJSON Schema (your output must validate against this):\n{SCHEMA_JSON}\n"
+            f"\nJSON Schema (your output must validate against this):\n{SCHEMA_JSON}\n"
         )
         start_time = time.time()
 
@@ -380,6 +388,7 @@ async def run(
         prev_signals: IterationSignals = INITIAL_SIGNALS
         prev_continuation_note = ""
         prev_zero_yield = 0
+        consecutive_stall = 0
         freshness = SignalFreshness.FRESH
         selection_counts: dict[NodeId, int] = {}
         total_selections: dict[NodeId, int] = {}
@@ -422,6 +431,8 @@ async def run(
             if term:
                 if pending_nli is not None and not pending_nli.done():
                     pending_nli.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await pending_nli
                 log.info(
                     "SESSION_TERMINATE: reason=%s after iter=%d elapsed=%.0fs — %s",
                     term.reason.value,
@@ -430,7 +441,7 @@ async def run(
                     term.details,
                 )
                 term_reason = term.reason.value
-                _emit("Research concluded")
+                _emit(f"Research complete — {term.details}")
                 break
 
             if pending_nli is not None:
@@ -453,7 +464,7 @@ async def run(
                 pending_nli = None
 
             remaining_s = max(0.0, config.termination.wall_clock_timeout_s - elapsed)
-            _emit(f"Investigation round {budget.iterations_completed + 1}")
+            _emit(f"[{budget.iterations_completed + 1}/{budget.budget_iterations}] Researching...")
             result = await iterate(
                 ctx=session_deps,
                 budget=budget,
@@ -537,6 +548,61 @@ async def run(
                     result.ops_applied,
                 )
 
+            async with store.transaction() as tx:
+                root_node = await store.get_node(tx, root_task_id, NodeLabel.TASK)
+                assert isinstance(root_node, TaskNode)
+                root_status = root_node.status
+
+            if root_status is TaskStatus.DONE:
+                log.info(
+                    "ROOT_DONE: iter=%d — root task finalized by agent, skipping to assembly",
+                    budget.iterations_completed,
+                )
+                term_reason = TerminationReason.ROOT_COMPLETE.value
+                _emit("All research objectives satisfied")
+                break
+
+            if (
+                result.evidence_delta < max(5, result.n_evidence // 50)
+                and budget.convergence >= 0.85
+                and budget.iterations_completed >= 4
+            ):
+                consecutive_stall += 1
+                if consecutive_stall >= 2:
+                    if pending_nli is not None and not pending_nli.done():
+                        pending_nli.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await pending_nli
+                    log.info(
+                        "FORCED_TERMINATE: convergence=%.3f stall=%d iters=%d — "
+                        "agent stuck without producing new evidence, forcing assembly",
+                        budget.convergence,
+                        consecutive_stall,
+                        budget.iterations_completed,
+                    )
+                    term_reason = TerminationReason.CONVERGENCE.value
+                    _emit(f"Evidence saturated at {budget.convergence * 100:.0f}% confidence")
+                    break
+            elif result.signals.stability_ema >= 0.99 and budget.iterations_completed >= 5:
+                consecutive_stall += 1
+                if consecutive_stall >= 2:
+                    if pending_nli is not None and not pending_nli.done():
+                        pending_nli.cancel()
+                        with contextlib.suppress(asyncio.CancelledError):
+                            await pending_nli
+                    log.info(
+                        "FORCED_TERMINATE_SATURATED: stab_ema=%.3f convergence=%.3f "
+                        "iters=%d — embedding space frozen, no new information",
+                        result.signals.stability_ema,
+                        budget.convergence,
+                        budget.iterations_completed,
+                    )
+                    term_reason = TerminationReason.CONVERGENCE.value
+                    _emit("Knowledge space fully explored")
+                    break
+            else:
+                consecutive_stall = 0
+
             freshness = (
                 SignalFreshness.FRESH
                 if result.evidence_delta > 0 or result.ops_applied > 0
@@ -553,18 +619,12 @@ async def run(
                 )
             prev_signals = result.signals
             prev_evidence_ids = result.evidence_ids
-            if result.nli_cache:
-                prev_nli_cache.update(result.nli_cache)
-                if len(prev_nli_cache) > _NLI_CACHE_CAP:
-                    excess = len(prev_nli_cache) - _NLI_CACHE_CAP
-                    for k in list(prev_nli_cache)[:excess]:
-                        del prev_nli_cache[k]
             pending_nli = result.pending_nli_task
 
             _emit(
-                f"Round {budget.iterations_completed} complete -- "
-                f"{result.n_evidence} findings, "
-                f"{budget.convergence * 100:.0f}% confident"
+                f"[{budget.iterations_completed}/{budget.budget_iterations}] "
+                f"{phase} · {result.n_evidence} sources · "
+                f"{budget.convergence * 100:.0f}% confidence"
             )
 
             log.info(
@@ -594,11 +654,6 @@ async def run(
                 result.zero_yield_calls,
                 evidence_delta=result.evidence_delta,
             )
-
-            async with store.transaction() as tx:
-                root_node = await store.get_node(tx, root_task_id, NodeLabel.TASK)
-                assert isinstance(root_node, TaskNode)
-                root_status = root_node.status
 
         async with store.transaction() as tx_stats:
             pre_assembly_nodes = await get_all_nodes_map(tx_stats, session_id=session_id)
@@ -662,10 +717,14 @@ async def run(
                 type(exc).__name__,
                 str(exc)[:200],
             )
-            async with store.transaction() as tx:
-                root_node = await store.get_node(tx, root_task_id, NodeLabel.TASK)
-                assert isinstance(root_node, TaskNode)
-            final = root_node.display_result
+            try:
+                async with store.transaction() as tx:
+                    root_node = await store.get_node(tx, root_task_id, NodeLabel.TASK)
+                    assert isinstance(root_node, TaskNode)
+                final = root_node.display_result
+            except Exception:
+                log.warning("FALLBACK_FAIL: returning goal as answer")
+                final = goal
         session_dt = time.perf_counter() - session_t0
         log.info(
             "SESSION_DONE: %.1fs iters=%d ops=%d errors=%d tokens=%d answer_len=%d reason=%s",
@@ -683,7 +742,7 @@ async def run(
         if embedder is not None:
             try:
                 await _finalize_tasks_only(store, embedder, session_id=session_id)
-            except Exception:
+            except (Exception, asyncio.CancelledError):
                 log.warning("FINALIZE_TASKS_FAIL: raised on session exit", exc_info=True)
         for name, resource in [
             ("research_engine", research_engine),
@@ -697,5 +756,5 @@ async def run(
                 continue
             try:
                 await resource.close()
-            except Exception:
+            except (Exception, asyncio.CancelledError):
                 log.warning("CLEANUP_FAIL: %s.close() raised", name, exc_info=True)
