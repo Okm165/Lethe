@@ -48,14 +48,6 @@ log = logging.getLogger(__name__)
 _MAX_PDF_BYTES: Final[int] = 10 * 1024 * 1024  # 10 MB — larger PDFs timeout during download
 _MIN_VIDEO_BYTES: Final = 50_000
 
-_CHROME_VERSION: Final[str] = "146"
-"""Must match CloakBrowser's Chromium major version.
-
-CloakBrowser patches navigator.webdriver, plugins, permissions, and
-window.chrome at the C++ level (58 source patches). JavaScript-level
-overrides conflict with native patches and can be fingerprinted by
-Cloudflare/DataDome as inconsistent property descriptors."""
-
 
 def is_media_signature(data: bytes) -> bool:
     """Fast check for known audio/video container magic bytes.
@@ -293,7 +285,13 @@ class BrowserClient:
         return self._browser
 
     async def _resolve_cdp_url(self) -> str:
-        """Resolve the actual CDP WebSocket URL from CloakBrowser's management API."""
+        """Resolve the actual CDP WebSocket URL from CloakBrowser's management API.
+
+        Appends native fingerprint params so CloakBrowser's C++ stealth patches
+        handle all fingerprinting. Playwright-level overrides (user_agent, locale,
+        timezone_id) are intentionally NOT used — they conflict with CloakBrowser's
+        58 source-level patches and can be detected as inconsistent property descriptors.
+        """
         parsed = urlparse(self._endpoint)
         port = parsed.port or 9222
         http_base = f"http://{parsed.hostname}:{port}"
@@ -309,6 +307,8 @@ class BrowserClient:
         if parsed.hostname and "localhost" in ws_url:
             ws_url = ws_url.replace("localhost", parsed.hostname)
             ws_url = ws_url.replace("127.0.0.1", parsed.hostname)
+        separator = "&" if "?" in ws_url else "?"
+        ws_url += f"{separator}fingerprint=lethe&locale=en-US&timezone=America/New_York"
         log.debug("CDP_RESOLVE: %s → %s", self._endpoint, ws_url)
         return ws_url
 
@@ -328,7 +328,10 @@ class BrowserClient:
                 if pdf_bytes:
                     return RenderedPage(kind=PageKind.PDF, pdf_bytes=pdf_bytes)
             except Exception:
-                log.debug("PDF_SHORTCIRCUIT_FAIL: url=%s — falling through to browser", url[:80])
+                log.debug(
+                    "PDF_DIRECT_FAIL: url=%s — caller retries via fallback",
+                    url[:80],
+                )
             return None
         try:
             return await asyncio.wait_for(
@@ -349,13 +352,6 @@ class BrowserClient:
                 ctx = await browser.new_context(
                     accept_downloads=True,
                     ignore_https_errors=True,
-                    user_agent=(
-                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                        "AppleWebKit/537.36 (KHTML, like Gecko) "
-                        f"Chrome/{_CHROME_VERSION}.0.0.0 Safari/537.36"
-                    ),
-                    locale="en-US",
-                    timezone_id="America/New_York",
                 )
                 page = await ctx.new_page()
                 await page.route(
