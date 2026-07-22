@@ -83,7 +83,7 @@ class BudgetManager:
     elapsed_s: float = 0.0
     consecutive_zero_yield: int = 0
     nli_coverage: float = 0.0
-    _conv_tracker: ConvergenceTracker = field(init=False, repr=False)
+    _psi_over_threshold: int = field(default=0, repr=False)
     _quality_tracker: ConvergenceTracker = field(init=False, repr=False)
 
     @classmethod
@@ -104,7 +104,6 @@ class BudgetManager:
     def __post_init__(self) -> None:
         if self.budget_iterations < 1:
             raise ValueError("budget_iterations must be >= 1")
-        self._conv_tracker = ConvergenceTracker()
         self._quality_tracker = ConvergenceTracker()
 
     @property
@@ -278,21 +277,25 @@ class BudgetManager:
         )
 
         if psi > self.convergence_term_threshold:
-            log.info(
-                "BUDGET_TERM: psi=%.3f conv=%.3f plateau=%.3f pressure=%.3f iter=%d",
-                psi,
-                self.convergence,
-                plateau,
-                self.pressure,
-                self.iterations_completed,
-            )
-            return TerminationResult(
-                TerminationReason.CONVERGENCE,
-                f"Converged: psi={psi:.4f} "
-                f"(conv={self.convergence:.3f} plateau={plateau:.3f} "
-                f"pressure={self.pressure:.3f}) "
-                f"after {self.iterations_completed} iterations",
-            )
+            self._psi_over_threshold += 1
+            if self._psi_over_threshold >= 2:
+                log.info(
+                    "BUDGET_TERM: psi=%.3f conv=%.3f plateau=%.3f pressure=%.3f iter=%d",
+                    psi,
+                    self.convergence,
+                    plateau,
+                    self.pressure,
+                    self.iterations_completed,
+                )
+                return TerminationResult(
+                    TerminationReason.CONVERGENCE,
+                    f"Converged: psi={psi:.4f} "
+                    f"(conv={self.convergence:.3f} plateau={plateau:.3f} "
+                    f"pressure={self.pressure:.3f}) "
+                    f"after {self.iterations_completed} iterations",
+                )
+        else:
+            self._psi_over_threshold = 0
 
         if (
             self.resource_progress >= 1.0
@@ -401,6 +404,11 @@ class BudgetManager:
         still discovering fundamentally new evidence: stable-but-mediocre
         GA should not signal convergence when exploration is fruitful.
 
+        The brake is only applied after iteration 2: on iteration 1,
+        novelty=1.0 is a structural artifact (no prior evidence to compare)
+        not a meaningful signal. Applying it crushes convergence tracking
+        for no informational benefit.
+
         The *quality tracker* records unbraked scores separately from the
         braked convergence tracker.  Plateau detection uses the quality
         tracker so that embedding-space stabilisation is detected even
@@ -412,7 +420,7 @@ class BudgetManager:
             weights=CONVERGENCE_WEIGHTS,
         )
         unbraked_score = score
-        if signals.novelty > self._NOVELTY_BRAKE_THRESHOLD:
+        if signals.novelty > self._NOVELTY_BRAKE_THRESHOLD and self.iterations_completed >= 2:
             raw_brake = 1.0 - soft_gate(
                 signals.novelty,
                 self._NOVELTY_BRAKE_THRESHOLD,
@@ -461,7 +469,6 @@ class BudgetManager:
                 score,
             )
         if freshness is SignalFreshness.FRESH:
-            self._conv_tracker.record(score)
             self._quality_tracker.record(unbraked_score)
         return score
 
