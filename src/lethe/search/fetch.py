@@ -32,6 +32,18 @@ log = logging.getLogger(__name__)
 _FALLBACK_MAX_BODY: Final[int] = 5 * 1024 * 1024
 _FALLBACK_MAX_PDF: Final[int] = 10 * 1024 * 1024
 
+_DIRECT_ACCESS_DOMAINS: Final[frozenset[str]] = frozenset(
+    {
+        "europa.eu",
+        "ec.europa.eu",
+        "eur-lex.europa.eu",
+        "consilium.europa.eu",
+        "arxiv.org",
+        "github.com",
+        "githubusercontent.com",
+    }
+)
+
 _GITHUB_BLOB_RE = re.compile(
     r"^(https?://github\.com/[^/]+/[^/]+/)blob/(.+)$",
     re.IGNORECASE,
@@ -114,13 +126,17 @@ class BoundedCrawlProvider:
 
     async def _fetch_one_inner(self, url: str) -> FetchResult:
         url = _rewrite_github_blob(url)
+        domain = normalize_domain(url)
+        is_direct = any(domain == d or domain.endswith(f".{d}") for d in _DIRECT_ACCESS_DOMAINS)
+        if is_direct:
+            return await self._fetch_fallback(url)
         rendered = await self._browser.render(url, timeout_ms=self._page_timeout_ms)
         if rendered:
             try:
                 result = await self._extract(url, rendered)
                 if result.chunks:
                     return result
-            except (OSError, ValueError) as exc:
+            except Exception as exc:
                 msg = str(exc).split("\n", 1)[0][:100]
                 log.warning(
                     "ADAPTER_FAIL: url=%s kind=%s %s(%s)",
@@ -142,7 +158,7 @@ class BoundedCrawlProvider:
         Returns EMPTY_FETCH only when all paths produce nothing.
         """
         if rendered.kind == PageKind.PDF:
-            result = pdf_adapter.process_pdf(url, rendered.pdf_bytes)
+            result = await asyncio.to_thread(pdf_adapter.process_pdf, url, rendered.pdf_bytes)
             return result if result.chunks else EMPTY_FETCH
 
         if rendered.kind == PageKind.VIDEO and rendered.media_bytes:
@@ -177,7 +193,7 @@ class BoundedCrawlProvider:
                     url[:120],
                     len(rendered.media_bytes),
                 )
-        result = html_adapter.process_page(url, rendered.html)
+        result = await asyncio.to_thread(html_adapter.process_page, url, rendered.html)
         if not result.chunks:
             log.debug("EXTRACT_EMPTY: url=%s html_len=%d", url[:120], len(rendered.html))
         return result
@@ -194,10 +210,14 @@ class BoundedCrawlProvider:
         When proxies are configured, round-robins across the pool with
         per-domain isolation via IsolateSOCKSAuth — distributes fallback
         traffic across all Tor instances instead of saturating one.
+
+        Public government/academic domains that block Tor get direct access
+        (no anonymization needed for public legislative content).
         """
         url = _rewrite_github_blob(url)
         domain = normalize_domain(url)
-        base_proxy = self._next_proxy()
+        needs_direct = any(domain == d or domain.endswith(f".{d}") for d in _DIRECT_ACCESS_DOMAINS)
+        base_proxy = self._next_proxy() if not needs_direct else ""
         proxy = proxy_url_for_domain(base_proxy, domain) if base_proxy else None
         async with self._fallback_sem:
             try:
@@ -219,10 +239,10 @@ class BoundedCrawlProvider:
                 return EMPTY_FETCH
 
         if resp.status_code >= 400:
-            if resp.status_code == 403:
-                log.warning("FALLBACK_HTTP_403: url=%s", url[:100])
-            else:
-                log.debug("FALLBACK_HTTP_%d: url=%s", resp.status_code, url[:100])
+            if resp.status_code in (401, 403):
+                log.warning("FALLBACK_HTTP_%d: url=%s", resp.status_code, url[:100])
+                return FetchResult(url=url, chunks=(), auth_blocked=True)
+            log.debug("FALLBACK_HTTP_%d: url=%s", resp.status_code, url[:100])
             return EMPTY_FETCH
 
         body_size = len(resp.content)
@@ -247,7 +267,7 @@ class BoundedCrawlProvider:
                 )
                 return EMPTY_FETCH
             if pdf_bytes:
-                result = pdf_adapter.process_pdf(url, pdf_bytes)
+                result = await asyncio.to_thread(pdf_adapter.process_pdf, url, pdf_bytes)
                 if result.chunks:
                     log.info("FALLBACK_PDF_OK: url=%s chunks=%d", url[:100], len(result.chunks))
                     return result
@@ -257,7 +277,7 @@ class BoundedCrawlProvider:
         if not html:
             return EMPTY_FETCH
 
-        result = html_adapter.process_page(url, html)
+        result = await asyncio.to_thread(html_adapter.process_page, url, html)
         if not result.chunks:
             log.debug("FALLBACK_EXTRACT_EMPTY: url=%s", url[:80])
             return EMPTY_FETCH
