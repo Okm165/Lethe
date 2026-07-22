@@ -166,10 +166,16 @@ class LLMServerConfig:
             raise ValueError("llm_model required when backend is VLLM")
         if self.temperature < 0.0:
             raise ValueError("temperature must be >= 0")
+        if self.top_k < 0:
+            raise ValueError("top_k must be >= 0")
+        if not 0.0 < self.top_p <= 1.0:
+            raise ValueError("top_p must be in (0, 1]")
         if self.timeout_s <= 0:
             raise ValueError("timeout_s must be > 0")
         if self.max_http_retries < 0:
             raise ValueError("max_http_retries must be >= 0")
+        if self.http_retry_base_s < 0:
+            raise ValueError("http_retry_base_s must be >= 0")
         if self.max_concurrent < 1:
             raise ValueError("max_concurrent must be >= 1")
 
@@ -544,13 +550,13 @@ class SearchConfig:
     convergence_min_level: float = 0.35
     termination_psi_threshold: float = 0.7
     """Unified termination potential ψ threshold. Single exit gate
-    combining budget exhaustion and convergence plateau into one
-    continuous field: ψ = 1 − (1 − budget_term)(1 − plateau)."""
-    domain_fail_threshold: int = 4
+    combining budget exhaustion, convergence plateau, and waste pressure
+    into one field: ψ = 1 − (1 − budget_term)(1 − plateau)(1 − waste)."""
+    domain_fail_threshold: int = 2
     """Skip a domain after this many consecutive fetch failures within
     a research session. Prevents wasting browser slots on Tor-hostile
-    domains. Raised from 2: transient SOCKS resets caused false skips
-    on high-value sources (arxiv.org, wikipedia.org)."""
+    domains. Lowered from 4: with Tor proxy properly routed, genuine
+    blocks are persistent not transient. Override via LETHE_DOMAIN_FAIL_THRESHOLD."""
 
     def __post_init__(self) -> None:
         if self.max_inflight < 1:
@@ -605,6 +611,17 @@ class NliConfig:
             raise ValueError("timeout_s must be > 0")
         if self.max_concurrent < 1:
             raise ValueError("max_concurrent must be >= 1")
+
+
+def _parse_llm_backend(raw: str) -> LLMBackend:
+    """Parse LLMBackend from string with actionable error on invalid value."""
+    try:
+        return LLMBackend(raw)
+    except ValueError:
+        valid = ", ".join(b.value for b in LLMBackend)
+        raise ValueError(
+            f"LETHE_LLM_BACKEND={raw!r} is invalid. Must be one of: {valid}"
+        ) from None
 
 
 @dataclass(frozen=True, slots=True)
@@ -674,13 +691,15 @@ class Config:
             llm_server=LLMServerConfig(
                 base_url=_s("LETHE_LLM_URL", _l.base_url),
                 n_ctx=_i("LETHE_LLM_N_CTX", _l.n_ctx),
-                backend=LLMBackend(_s("LETHE_LLM_BACKEND", _l.backend.value)),
+                backend=_parse_llm_backend(_s("LETHE_LLM_BACKEND", _l.backend.value)),
                 llm_model=_s("LETHE_LLM_MODEL", _l.llm_model),
                 temperature=_f("LETHE_LLM_TEMPERATURE", _l.temperature),
                 top_k=_i("LETHE_LLM_TOP_K", _l.top_k),
                 top_p=_f("LETHE_LLM_TOP_P", _l.top_p),
                 presence_penalty=_f("LETHE_LLM_PRESENCE_PENALTY", _l.presence_penalty),
                 timeout_s=_f("LETHE_LLM_TIMEOUT_S", _l.timeout_s),
+                max_http_retries=_i("LETHE_LLM_MAX_HTTP_RETRIES", _l.max_http_retries),
+                http_retry_base_s=_f("LETHE_LLM_HTTP_RETRY_BASE_S", _l.http_retry_base_s),
                 max_concurrent=_i("LETHE_LLM_MAX_CONCURRENT", _l.max_concurrent),
             ),
             embed_server=EmbedServerConfig(
@@ -734,6 +753,10 @@ class Config:
                 termination_psi_threshold=_f(
                     "LETHE_SEARCH_TERMINATION_PSI",
                     _sr.termination_psi_threshold,
+                ),
+                domain_fail_threshold=_i(
+                    "LETHE_DOMAIN_FAIL_THRESHOLD",
+                    _sr.domain_fail_threshold,
                 ),
             ),
             context=ContextConfig(
