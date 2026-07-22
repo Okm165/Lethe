@@ -141,8 +141,8 @@ class SearXNGProvider:
                             len(results),
                         )
                         return
-            except (httpx.HTTPError, OSError, ValueError):
-                pass
+            except (httpx.HTTPError, OSError, ValueError) as exc:
+                log.debug("SEARXNG_WARMUP_ERR: %s", exc)
             log.debug("SEARXNG_WARMUP: engines not ready, retrying in %.0fs", poll_s)
             await asyncio.sleep(poll_s)
         log.warning(
@@ -238,7 +238,7 @@ class SearXNGProvider:
                             self._engine_query_count,
                             dict(sorted_engines[:10]),
                         )
-                    if not page_results or n_down >= _MOSTLY_DOWN_THRESHOLD:
+                    if n_down >= _MOSTLY_DOWN_THRESHOLD:
                         mostly_down = True
             if not page_results:
                 if pageno == 1:
