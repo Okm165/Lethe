@@ -63,11 +63,11 @@ def novelty(
                 return 1.0
     if existing_embs.ndim == 2 and new_emb.shape[0] != existing_embs.shape[1]:
         log.warning(
-            "NOVELTY_DIM_MISMATCH: new_emb(%s) vs existing(%s) — returning 0.0 (neutral)",
+            "NOVELTY_DIM_MISMATCH: new_emb(%s) vs existing(%s) — returning 1.0 (novel)",
             new_emb.shape,
             existing_embs.shape,
         )
-        return 0.0
+        return 1.0
 
     n = existing_embs.shape[0]
     shift = (1.0 - math.exp(-n / _CENTERING_FADE_SCALE)) * np.mean(existing_embs, axis=0)
