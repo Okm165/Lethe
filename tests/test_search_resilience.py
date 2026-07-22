@@ -106,15 +106,22 @@ class TestSuggestionPool:
         lower_pool = [s.lower() for s in pool]
         assert len(lower_pool) == len(set(lower_pool))
 
-    def test_reformulations_add_quoted_and_truncated(self) -> None:
+    def test_reformulations_add_truncated_for_long_queries(self) -> None:
         collected: list[str] = []
         _generate_reformulations(
-            "quantum computing superposition entanglement qubits",
+            "quantum computing superposition entanglement qubits algorithms gates",
             collected.append,
         )
-        assert any('"' in s for s in collected)
-        assert any('"' not in s for s in collected)
-        assert len(collected) >= 2
+        assert len(collected) == 1
+        assert collected[0] == "quantum computing superposition entanglement qubits"
+
+    def test_reformulations_empty_for_short_queries(self) -> None:
+        collected: list[str] = []
+        _generate_reformulations(
+            "quantum computing basics",
+            collected.append,
+        )
+        assert len(collected) == 0
 
 
 class TestSuggestionRanking:
