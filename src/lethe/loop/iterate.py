@@ -266,7 +266,6 @@ class IterationResult:
     n_evidence: int = 0
     evidence_delta: int = 0
     evidence_ids: frozenset[str] = field(default_factory=frozenset)
-    nli_cache: NliCache = field(default_factory=dict)
     pending_nli_task: asyncio.Task[NliCache] | None = field(
         default=None,
         compare=False,
@@ -333,6 +332,7 @@ async def iterate(
     # NLI enrichment runs BETWEEN the two transactions to avoid holding
     # Neo4j locks during DeBERTa HTTP calls (can block 30s+).
     cached_desired_edges: tuple[Edge, ...] | None = None
+    _nli_bg_task: asyncio.Task[tuple[Edge, ...]] | None = None
     for _tx_attempt in range(_TX_RETRIES):
         try:
             async with store.transaction() as tx:
@@ -492,9 +492,7 @@ async def iterate(
                 task_sel = selection_counts.get(task.id, 0)
                 from lethe.progress import emit as _emit
 
-                _emit(f"Investigating: {task.description[:80]}")
-                n_ev_total = sum(1 for n in all_nodes.values() if isinstance(n, EvidenceNode))
-                _emit(f"Reviewing {n_ev_total} findings")
+                _emit(f"Focusing: {task.description[:80]}")
 
                 log.info(
                     "TASK_SELECT: task=%s ga=%.3f depth_w=%.2f sel=%d ready=%d runner_up=%s",
@@ -514,6 +512,7 @@ async def iterate(
                     threshold=config.embed.similar_to_creation_threshold,
                     typed_edges=tuple(all_edges),
                     prev_evidence_ids=prev_evidence_ids,
+                    session_id=ctx.session_id,
                 )
             _sim_dt = time.perf_counter() - _sim_t0
 
@@ -522,27 +521,25 @@ async def iterate(
             if cached_desired_edges is not None:
                 desired_edges = cached_desired_edges
             elif has_nli_work:
-                n_nli_pairs = len(sim_plan.new_edges) + len(sim_plan.stale_edges)
-                _emit(f"Cross-referencing {n_nli_pairs} connections")
-                desired_edges = await enrich_plan_with_nli(
-                    sim_plan,
-                    all_nodes,
-                    config.nli,
-                    nli_cache=prev_nli_cache,
+                desired_edges = sim_plan.desired
+                _nli_bg_task = asyncio.create_task(
+                    enrich_plan_with_nli(
+                        sim_plan,
+                        all_nodes,
+                        config.nli,
+                        nli_cache=prev_nli_cache,
+                    )
                 )
-                cached_desired_edges = desired_edges
             else:
                 desired_edges = sim_plan.desired
             _nli_dt = time.perf_counter() - _nli_t0
 
             _commit_t0 = time.perf_counter()
             async with store.transaction() as tx:
-                n_mutations = await commit_similar_sync(tx, sim_plan, desired_edges)
-                if n_mutations > 0:
-                    raw_commit_edges = await get_all_edges(tx, session_id=ctx.session_id)
-                    all_edges = tuple(
-                        e for e in raw_commit_edges if e.src in all_nodes and e.tgt in all_nodes
-                    )
+                await commit_similar_sync(tx, sim_plan, desired_edges)
+                if desired_edges:
+                    non_similar = tuple(e for e in all_edges if e.etype != EdgeType.SIMILAR_TO)
+                    all_edges = non_similar + tuple(desired_edges)
                 adjacency = _build_adjacency_from_edges(all_edges)
                 snapshot = await get_snapshot(tx, session_id=ctx.session_id)
             _commit_dt = time.perf_counter() - _commit_t0
@@ -556,8 +553,33 @@ async def iterate(
                 budget.nli_coverage = 1.0
 
             if has_nli_work:
+                _nli_await_t0 = time.perf_counter()
+                if _nli_bg_task is not None:
+                    try:
+                        enriched = await _nli_bg_task
+                        desired_edges = enriched
+                        cached_desired_edges = enriched
+                        async with store.transaction() as tx_nli:
+                            await commit_similar_sync(tx_nli, sim_plan, enriched)
+                        non_similar = tuple(e for e in all_edges if e.etype != EdgeType.SIMILAR_TO)
+                        all_edges = non_similar + tuple(enriched)
+                    except Exception as exc:
+                        log.warning(
+                            "NLI_BG_FAIL: %s(%s) — using unenriched edges",
+                            type(exc).__name__,
+                            str(exc)[:80],
+                        )
+                    _nli_bg_task = None
                 await refine_strengths_nli(store, all_nodes, desired_edges)
-                _emit(f"Verified {len(desired_edges)} source connections")
+                _nli_await_dt = time.perf_counter() - _nli_await_t0
+                if desired_edges:
+                    n_enriched = sum(
+                        1 for e in desired_edges if e.props.confidence >= NLI_SCORING_THRESHOLD
+                    )
+                    budget.nli_coverage = n_enriched / max(len(desired_edges), 1)
+                _emit(f"Analyzing {len(desired_edges)} connections")
+            else:
+                _nli_await_dt = 0.0
 
             _ppr_t0 = time.perf_counter()
             candidates = expand(
@@ -586,6 +608,7 @@ async def iterate(
                 parent_id,
                 selection_counts,
                 session_pressure=session_pressure,
+                convergence=budget.convergence,
             )
             warn_tokens = (
                 sum(estimate_tokens(f"=WARN {din_escape(w)}") for w in warn_lines)
@@ -669,13 +692,14 @@ async def iterate(
                 continuation_note=prev_continuation_note,
             )
             _ser_dt = time.perf_counter() - _ser_t0
-            _emit(f"Selected {n_ev_packed} relevant findings")
             log.info(
-                "CTX_TIMING: sim=%.1fs nli=%.1fs commit=%.1fs ppr=%.1fs "
-                "compose=%.1fs serialize=%.1fs total=%.1fs",
+                "CTX_TIMING: sim=%.1fs nli_sched=%.1fs commit=%.1fs "
+                "nli_await=%.1fs ppr=%.1fs compose=%.1fs serialize=%.1fs "
+                "total=%.1fs",
                 _sim_dt,
                 _nli_dt,
                 _commit_dt,
+                _nli_await_dt,
                 _ppr_dt,
                 time.perf_counter()
                 - iter_t0
@@ -683,6 +707,7 @@ async def iterate(
                 - _sim_dt
                 - _nli_dt
                 - _commit_dt
+                - _nli_await_dt
                 - _ppr_dt
                 - _ser_dt,
                 _ser_dt,
@@ -691,6 +716,9 @@ async def iterate(
             break
         except TransientError:
             cached_desired_edges = None
+            if _nli_bg_task is not None:
+                _nli_bg_task.cancel()
+                _nli_bg_task = None
             if _tx_attempt == _TX_RETRIES - 1:
                 raise
             log.warning("NEO4J_TRANSIENT: retry %d/%d", _tx_attempt + 1, _TX_RETRIES)
@@ -824,7 +852,13 @@ async def iterate(
         async with store.transaction() as tx_safe:
             await store.update_node(tx_safe, task.id, TaskPatch(status=TaskStatus.PENDING))
         budget.complete_iteration()
-        return IterationResult(task_id=task.id, ops_applied=0, errors=1, signals=prev_signals)
+        return IterationResult(
+            task_id=task.id,
+            ops_applied=0,
+            errors=1,
+            signals=prev_signals,
+            evidence_ids=pre_apply_evidence_ids,
+        )
 
     return await _apply_and_finalize(
         store=store,
@@ -940,6 +974,7 @@ async def _apply_and_finalize(
             ops_applied=0,
             errors=1,
             signals=prev_signals,
+            evidence_ids=pre_apply_evidence_ids,
         )
 
 
@@ -1013,11 +1048,11 @@ async def _apply_and_finalize_inner(
                     ops_applied=0,
                     errors=1,
                     signals=prev_signals,
+                    evidence_ids=pre_apply_evidence_ids,
                 )
 
     # Phase 2+3: parallel tool calls + evidence ingest (no write lock held)
     call_result = ApplyResult(0, 0, 0)
-    iter_nli_cache: NliCache = {}
     nli_bg_task: asyncio.Task[NliCache] | None = None
     pre_ingest_ev = {
         str(nid) for nid, n in graph_result.all_nodes.items() if isinstance(n, EvidenceNode)
@@ -1181,7 +1216,6 @@ async def _apply_and_finalize_inner(
         n_evidence=n_ev_post,
         evidence_delta=n_ev_post - n_evidence_pre,
         evidence_ids=pre_apply_evidence_ids,
-        nli_cache=iter_nli_cache,
         pending_nli_task=nli_bg_task,
     )
 
@@ -1329,6 +1363,7 @@ def _build_warn_lines(
     selection_counts: Mapping[NodeId, int] = _EMPTY_SELECTION_COUNTS,
     *,
     session_pressure: float = 0.0,
+    convergence: float = 0.0,
 ) -> tuple[str, ...]:
     """Assemble WARN block lines for the LLM prompt.
 
@@ -1398,10 +1433,16 @@ def _build_warn_lines(
             lines.append("Siblings:\n" + "\n".join(sib_lines))
 
     if prev_zero_yield > 0:
-        lines.append("[prior searches unproductive]")
+        lines.append("[prior searches unproductive — change strategy completely or finalize NOW]")
 
     n_sel = selection_counts.get(task.id, 0)
-    if n_sel >= _REVISIT_WARN_THRESHOLD:
+    if n_sel >= 6:
+        lines.append(
+            f"[CRITICAL — this task has been revisited {n_sel} times without producing a result. "
+            "You MUST issue update+result NOW. Use available evidence to write the best "
+            "answer possible. State what you found and what remains unknown.]"
+        )
+    elif n_sel >= _REVISIT_WARN_THRESHOLD:
         lines.append("[revisited without resolution]")
 
     n_total_tasks = sum(1 for n in all_nodes.values() if isinstance(n, TaskNode))
@@ -1416,12 +1457,12 @@ def _build_warn_lines(
         progress_tag = "no tasks done yet"
     lines.append(f"Graph state: {progress_tag}.")
 
-    if session_pressure >= 0.8:
+    if session_pressure >= 0.8 or convergence >= 0.85:
         lines.append(
             "[budget critical — finalize tasks NOW with update+result. "
             "Compose subtask results into parent. No new research.]"
         )
-    elif session_pressure >= 0.5:
+    elif session_pressure >= 0.5 or convergence >= 0.7:
         lines.append(
             "[budget pressure rising — start finalizing well-covered tasks "
             "with update+result. Compose partial results to free context.]"
