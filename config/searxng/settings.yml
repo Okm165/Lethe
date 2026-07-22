@@ -23,15 +23,15 @@ search:
   safe_search: 0
   autocomplete: ""
   default_lang: "en"
-  ban_time_on_fail: 2
-  max_ban_time_on_fail: 20
+  ban_time_on_fail: 30
+  max_ban_time_on_fail: 600
   suspended_times:
-    SearxEngineAccessDenied: 10
-    SearxEngineCaptcha: 20
-    SearxEngineTooManyRequests: 8
-    cf_SearxEngineCaptcha: 20
-    cf_SearxEngineAccessDenied: 10
-    recaptcha_SearxEngineCaptcha: 20
+    SearxEngineAccessDenied: 600
+    SearxEngineCaptcha: 600
+    SearxEngineTooManyRequests: 120
+    cf_SearxEngineCaptcha: 600
+    cf_SearxEngineAccessDenied: 600
+    recaptcha_SearxEngineCaptcha: 600
   formats:
     - html
     - json
@@ -47,19 +47,19 @@ ui:
 
 engines:
   - name: startpage
-    disabled: false
+    disabled: true
     timeout: 20
     weight: 3.0
     retry_on_http_error: true
 
   - name: google news
-    disabled: false
+    disabled: true
     timeout: 20
     weight: 2.5
     retry_on_http_error: true
 
   - name: google scholar
-    disabled: false
+    disabled: true
     timeout: 20
     weight: 2.0
     retry_on_http_error: true
@@ -76,17 +76,18 @@ engines:
     retry_on_http_error: true
 
   - name: arxiv
-    timeout: 25
+    timeout: 40
     weight: 1.0
     retry_on_http_error: true
 
   - name: semantic scholar
+    disabled: true
     timeout: 25
     weight: 1.0
     retry_on_http_error: true
 
   - name: google
-    disabled: false
+    disabled: true
     timeout: 20
     weight: 1.0
     retry_on_http_error: true
@@ -94,17 +95,17 @@ engines:
   - name: bing
     disabled: false
     timeout: 15
-    weight: 0.5
+    weight: 3.0
     retry_on_http_error: true
 
   - name: duckduckgo
     disabled: false
     timeout: 15
-    weight: 0.5
+    weight: 2.5
     retry_on_http_error: true
 
   - name: brave
-    disabled: false
+    disabled: true
     timeout: 15
     weight: 0.5
     retry_on_http_error: true
