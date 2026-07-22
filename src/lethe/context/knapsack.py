@@ -44,6 +44,8 @@ def group_by_budget[T](
     token_fn: Callable[[T], int],
 ) -> tuple[tuple[T, ...], ...]:
     """Left-to-right greedy partitioning. Preserves order. Generic over item type."""
+    if not ordered or budget_tokens <= 0:
+        return ()
     groups: list[list[T]] = [[]]
     current_tokens = 0
     for item in ordered:
@@ -76,7 +78,7 @@ def pack(
     rel_counts maps node IDs to their relationship line count in the DIN
     output, used to account for relationship token overhead in budget.
     nli_adj: pre-computed NLI 5-tuple adjacency (sup, con, conf, equiv, indep)
-    from index_nli_edges(). Independence is stored directly rather than
+    from _index_nli_edges(). Independence is stored directly rather than
     reconstructed as a residual.
     budget_pressure: modulates AdaGReS beta — higher pressure increases
     anti-redundancy, selecting fewer nodes with more depth per node.
