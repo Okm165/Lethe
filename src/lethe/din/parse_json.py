@@ -45,6 +45,7 @@ from lethe.din.schema import (
     LLMResponseSchema,
     MarkDeadEnd,
     Operation,
+    Synthesize,
     UpdateTask,
     parse_json_object,
 )
@@ -219,6 +220,15 @@ def _to_op(
         )
     if isinstance(item, Continue):
         return ContinueOp(note=item.note)
+    if not isinstance(item, Synthesize):  # pyright: ignore[reportUnnecessaryIsInstance]
+        diagnostics.append(
+            DINDiagnostic(
+                raw_text=str(type(item).__name__),
+                error_type=DiagnosticType.VALIDATION,
+                suggestion=f"Unhandled operation type: {type(item).__name__}",
+            )
+        )
+        return None
     non_evidence = [eid for eid in item.evidence_ids if not eid.startswith("e-")]
     if non_evidence:
         diagnostics.append(
