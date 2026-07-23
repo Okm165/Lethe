@@ -299,6 +299,24 @@ class GraphStore:
             props=props,
         )
 
+    async def persist_final_answer(
+        self,
+        tx: Tx,
+        root_id: NodeId,
+        answer: str,
+    ) -> None:
+        """Write the assembled final answer to the root task node.
+
+        Bypasses terminal-immutability (P5) because the answer is produced
+        *after* the agent loop closes the task.  Only ``result_summary`` is
+        touched — no status change, no embedding overwrite.
+        """
+        await tx.run(
+            "MATCH (n:Task {id: $id}) SET n.result_summary = $answer",
+            id=str(root_id),
+            answer=answer,
+        )
+
     async def get_node(
         self,
         tx: Tx,
