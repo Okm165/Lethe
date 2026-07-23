@@ -118,10 +118,14 @@ _ORPHAN_MIN_EVIDENCE: Final[int] = 100
 Prevents threshold lowering in cold-start scenarios where singletons
 are expected (few nodes, nothing to connect yet)."""
 
-_CONFIDENCE_COMMIT_FLOOR: Final[float] = 0.3
-"""Minimum NLI confidence for edge creation. Edges below this threshold
-provide negligible PPR signal and waste graph storage. Matches the pruning
-threshold used in one-shot Cypher cleanup."""
+_CONFIDENCE_COMMIT_FLOOR: Final[float] = NLI_SCORING_THRESHOLD  # 0.1
+"""Minimum NLI confidence for edge creation — aligned with NLI_SCORING_THRESHOLD.
+
+Previously 0.3 while scoring used 0.1, creating a dead zone where edges in
+[0.1, 0.3) were treated as enriched in-memory but dropped at commit. Next
+iteration treated them as new → re-classified → dropped again (infinite
+re-enrichment loop). Now aligned: if scoring considers an edge enriched,
+it gets committed to Neo4j."""
 
 _NLI_HEALTH_HIGH_CONTRA: Final[float] = 0.22
 """Baseline-corrected contradiction excess above which an edge is flagged.
@@ -190,6 +194,12 @@ of 30K left a persistent ~35K backlog when the graph grew by 95K+
 edges per iteration, causing repeated NLI_RE_ENRICH cycles.  50K
 covers typical growth without extending past the ~6 minute budget."""
 
+_NLI_WALL_CLOCK_BUDGET_S: Final[float] = 30.0
+"""Maximum wall-clock seconds for NLI HTTP classification in a single
+ctx-phase enrichment call.  Chunks already dispatched run to completion;
+new chunks are skipped once the deadline passes.  Deferred edges keep
+prior props and are retried next iteration via stale_nli_keys."""
+
 
 def _nli_text(node: NodeType | None) -> str:
     """Extract clean text for NLI classification, matching embedding text.
@@ -216,6 +226,8 @@ def _nli_text(node: NodeType | None) -> str:
 async def _classify_pairs(
     pairs: list[tuple[str, str]],
     config: NliConfig,
+    *,
+    deadline: float | None = None,
 ) -> list[NliScores]:
     """Classify (text_a, text_b) pairs via bidirectional NLI.
 
@@ -225,6 +237,11 @@ async def _classify_pairs(
     Chunks are dispatched in parallel (bounded by config.max_concurrent)
     across round-robin backends for full utilization of both GPU replicas.
     Returns one NliScores per input pair, in order.
+
+    When *deadline* (monotonic timestamp) is set, chunks whose dispatch
+    starts after the deadline are skipped with zero scores.  Already-
+    dispatched chunks run to completion — this caps wall-clock without
+    killing in-flight GPU work.
     """
     if not pairs:
         return []
@@ -300,7 +317,13 @@ async def _classify_pairs(
                     return alt
         return idx
 
+    n_deadline_skipped = 0
+
     async def _process_chunk(chunk_idx: int, chunk: list[tuple[str, str]]) -> list[NliScores]:
+        nonlocal n_deadline_skipped
+        if deadline is not None and _time.monotonic() >= deadline:
+            n_deadline_skipped += 1
+            return [_ZERO_SCORES] * len(chunk)
         backend_idx = _pick_backend()
         if backend_idx < 0:
             return [_ZERO_SCORES] * len(chunk)
@@ -346,6 +369,14 @@ async def _classify_pairs(
     finally:
         for client in clients:
             await client.aclose()
+
+    if n_deadline_skipped > 0:
+        log.info(
+            "NLI_TIME_CAP: skipped=%d/%d chunks (deadline reached), "
+            "deferred pairs retried next iteration",
+            n_deadline_skipped,
+            n_chunks,
+        )
 
     all_scores: list[NliScores] = []
     for chunk_scores in results:
@@ -671,23 +702,21 @@ def _blocked_matrix_candidates(
         flat_a = flat_a[involves_new]
         flat_b = flat_b[involves_new]
 
-    if len(flat_sims) > n * _MAX_DEGREE:
-        degree_a: dict[int, int] = {}
-        degree_b: dict[int, int] = {}
-        order = np.argsort(-flat_sims)
-        keep_mask = np.zeros(len(flat_sims), dtype=bool)
-        for idx in order:
-            a_idx = int(flat_a[idx])
-            b_idx = int(flat_b[idx])
-            da = degree_a.get(a_idx, 0)
-            db = degree_b.get(b_idx, 0)
-            if da < _MAX_DEGREE and db < _MAX_DEGREE:
-                keep_mask[idx] = True
-                degree_a[a_idx] = da + 1
-                degree_b[b_idx] = db + 1
-        flat_sims = flat_sims[keep_mask]
-        flat_a = flat_a[keep_mask]
-        flat_b = flat_b[keep_mask]
+    # NOTE: Pre-cap by degree was here previously but removed because it
+    # eliminated cross-component bridge candidates before Pass 2/3 of
+    # compute_similar_pairs could use them. Degree enforcement is already
+    # done inside compute_similar_pairs (Pass 1 line 994, Pass 2 line 1054,
+    # Pass 3 line 1120). Pre-capping here caused graph fragmentation in
+    # orphan-dominated sessions where bridging is most critical.
+    # Memory guard: if candidate count is extreme, apply a soft volume cap
+    # that preserves bridge-eligible pairs (keeps top N*MAX_DEGREE*2 by sim).
+    _VOLUME_FACTOR = _MAX_DEGREE * 2
+    if len(flat_sims) > n * _VOLUME_FACTOR:
+        topk = n * _VOLUME_FACTOR
+        partition_idx = np.argpartition(-flat_sims, topk)[:topk]
+        flat_sims = flat_sims[partition_idx]
+        flat_a = flat_a[partition_idx]
+        flat_b = flat_b[partition_idx]
 
     candidates = [
         (float(flat_sims[k]), node_ids[int(flat_a[k])], node_ids[int(flat_b[k])])
@@ -1370,6 +1399,7 @@ async def enrich_plan_with_nli(
     nli_config: NliConfig,
     *,
     nli_cache: dict[tuple[str, str], NliScores] | None = None,
+    wall_clock_budget_s: float = _NLI_WALL_CLOCK_BUDGET_S,
 ) -> tuple[Edge, ...]:
     """Phase 2: NLI enrichment — runs OUTSIDE any Neo4j transaction.
 
@@ -1382,6 +1412,10 @@ async def enrich_plan_with_nli(
     The cache lookup is symmetric: (A, B) and (B, A) resolve to the
     same NLI scores. This is critical because the edge plan's pair
     ordering depends on node IDs which change across iterations.
+
+    ``wall_clock_budget_s``: maximum seconds for NLI HTTP classification.
+    Chunks exceeding the deadline return zero scores; deferred edges
+    retain prior props and are retried next iteration.
     """
     to_enrich = plan.new_edges + plan.stale_edges
     desired = plan.desired
@@ -1420,8 +1454,16 @@ async def enrich_plan_with_nli(
                 )
             to_enrich = still_needed
 
+        _deadline = _time.monotonic() + wall_clock_budget_s if wall_clock_budget_s > 0 else None
         enriched = (
-            await _enrich_with_nli(tuple(to_enrich), all_nodes, nli_config) if to_enrich else ()
+            await _enrich_with_nli(
+                tuple(to_enrich),
+                all_nodes,
+                nli_config,
+                deadline=_deadline,
+            )
+            if to_enrich
+            else ()
         )
         if pre_resolved:
             enriched = tuple(pre_resolved) + tuple(enriched)
@@ -1918,6 +1960,8 @@ async def _enrich_with_nli(
     edges: tuple[Edge, ...],
     all_nodes: dict[NodeId, NodeType],
     nli_config: NliConfig,
+    *,
+    deadline: float | None = None,
 ) -> tuple[Edge, ...]:
     """Classify SIMILAR_TO edge pairs via bidirectional NLI.
 
@@ -1997,7 +2041,7 @@ async def _enrich_with_nli(
 
     scores_by_idx: dict[int, NliScores] = {}
     if pairs:
-        results = await _classify_pairs(pairs, nli_config)
+        results = await _classify_pairs(pairs, nli_config, deadline=deadline)
         for idx, scores in zip(pair_indices, results, strict=True):
             scores_by_idx[idx] = scores
 
