@@ -66,17 +66,19 @@ enough to span 2 ban cycles while not starving long research sessions."""
 _CIRCUIT_OPEN_THRESHOLD: int = 3
 """Consecutive mostly-down queries before the circuit breaker opens.
 
-Raised from 2 to 3: with shorter SearXNG ban times (30-300s) and more
-engines (12 total), transient blips recover faster. Two consecutive
-failures were too hair-trigger — a single slow Bing response plus one
-academic timeout would open the circuit and block discovery for minutes."""
+With 8 active engines and ``_MOSTLY_DOWN_THRESHOLD=4``, the circuit
+trips when 4+ engines are unresponsive for 3 queries in a row. This
+catches sustained degradation (e.g. DuckDuckGo CAPTCHA cascade + ArXiv
+timeout) while tolerating isolated single-engine blips."""
 
-_MOSTLY_DOWN_THRESHOLD: int = 7
+_MOSTLY_DOWN_THRESHOLD: int = 4
 """Unresponsive engines count at which the query counts as "mostly down".
-With 12 configured engines (4 general: bing, duckduckgo, brave, mojeek;
-3 academic: arxiv, crossref, semantic scholar; 1 news: bing news;
-2 code: stackoverflow, github; 2 reference: wikipedia, wikidata) —
-7 down means only 5 remain, a serious degradation level."""
+With 8 active engines (2 general-web: bing, brave; 2 academic: arxiv,
+crossref; 1 news: bing news; 2 reference: wikipedia, wikidata) —
+4 down means only 4 remain (50% degraded).
+Lowered from 7: previous threshold required 7/8 engines down, making
+the circuit breaker effectively dead. DuckDuckGo disabled due to
+persistent CAPTCHA/VQD failures; Brave re-enabled as replacement."""
 
 _CIRCUIT_PROBE_INTERVAL_S: float = 45.0
 """Seconds between recovery probes when circuit is open.
