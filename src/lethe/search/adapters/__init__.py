@@ -89,7 +89,29 @@ _BLOCKED_HOSTS: frozenset[str] = frozenset(
         "signup.live.com",
         "fr.mail.yahoo.com",
         "mail.yahoo.com",
+        # Auth-walled content aggregators — consistently 401/403
+        "reuters.com",
+        "agiliosoftware.com",
+        # Google infrastructure — tracking pixels, empty widgets, no content
+        "ogs.google.com",
+        "ogs.google.fr",
+        "ogs.google.de",
+        "ogs.google.co.uk",
+        # AI/LLM services — return generated content, not source material
+        "gemini.google.com",
+        "bard.google.com",
+        "chat.openai.com",
+        "chatgpt.com",
+        "perplexity.ai",
+        "you.com",
+        # Dictionary / translation — low research value, high crawl cost
+        "merriam-webster.com",
+        "dictionary.com",
+        "thesaurus.com",
+        "preply.com",
+        "wordreference.com",
         # Phishing / typosquat domains (impersonating legitimate services)
+        "m00nshot.com",
         "defilama.com",
         "defil1ama.com",
         "defilllama.com",
@@ -141,6 +163,66 @@ _BLOCKED_EXTENSIONS: frozenset[str] = frozenset(
 )
 """File extensions that cannot be extracted by CloakBrowser text pipeline."""
 
+_LOW_VALUE_HOSTS: frozenset[str] = frozenset(
+    {
+        # Travel / review sites — noisy UGC, cookie walls, Tor-blocked
+        "tripadvisor.com",
+        "tripadvisor.co.uk",
+        "yelp.com",
+        "trustpilot.com",
+        "booking.com",
+        # Consumer finance — unrelated to research, auth-blocked
+        "risecredit.com",
+        "creditkarma.com",
+        "nerdwallet.com",
+        # Non-English UGC / encyclopedias — low GA for English research
+        "baike.baidu.com",
+        "jingyan.baidu.com",
+        "zhihu.com",
+        "tieba.baidu.com",
+        # UGC Q&A — high noise-to-signal for structured research
+        "quora.com",
+        "answers.yahoo.com",
+        # E-learning platforms (course paywalls, not source material)
+        "udemy.com",
+        "coursera.org",
+        "skillshare.com",
+        # E-commerce / retail — auth walls, bot detection, no research value
+        "autozone.com",
+        "fnacspectacles.com",
+        "canva.com",
+        # Forums / utility — consistently off-topic, waste fetch slots
+        "briskoda.net",
+        "whitescreen.online",
+        "partcatalog.com",
+    }
+)
+
+_TOR_UNREACHABLE_TLDS: frozenset[str] = frozenset(
+    {
+        ".cn",
+        ".gov.pk",
+    }
+)
+"""TLDs that are unreachable through Tor (Great Firewall, geo-blocks).
+100% failure rate observed in live sessions — every .cn fetch through
+Tor fails at TLS handshake or circuit establishment."""
+"""Domains that are technically fetchable but consistently low-value.
+
+Unlike _BLOCKED_HOSTS (unfetchable), these produce valid HTML but the
+content is almost always irrelevant (travel reviews, consumer credit,
+non-English UGC). Pre-filtered in search discovery to avoid wasting
+browser/fallback slots. The agent can still explicitly fetch these
+via url_fetch tool if needed."""
+
+
+def is_low_value_host(host: str) -> bool:
+    """Check if host is in the low-value list (fetchable but noisy)."""
+    if host in _LOW_VALUE_HOSTS:
+        return True
+    parts = host.split(".")
+    return any(".".join(parts[i:]) in _LOW_VALUE_HOSTS for i in range(1, len(parts)))
+
 
 def is_blocked_host(host: str) -> bool:
     """Check if host or any parent domain is in the blocklist.
@@ -170,11 +252,24 @@ def normalize_domain(url: str) -> str:
     return host
 
 
+_JUNK_PATH_PREFIXES: frozenset[str] = frozenset(
+    {
+        "/fp_",
+        "/widget/",
+        "/gen_204",
+        "/sorry/",
+    }
+)
+"""URL path prefixes that always produce empty content (tracking pixels,
+Google error pages, 1x1 GIFs). Checked early to avoid wasting browser slots."""
+
+
 def is_fetchable_url(url: str) -> bool:
     """Pre-filter URLs that will almost always fail or waste resources.
 
     Rejects non-http(s) schemes, URLs with embedded credentials, blocked
-    hosts (walled gardens, noise), and binary file extensions.
+    hosts (walled gardens, noise), binary file extensions, and known
+    junk URL patterns (tracking pixels, Google widgets).
     Content relevance is determined downstream by goal-alignment scoring.
     """
     parsed = urlparse(url)
@@ -187,8 +282,38 @@ def is_fetchable_url(url: str) -> bool:
         return False
     if is_blocked_host(host):
         return False
-    suffix = PurePosixPath(parsed.path).suffix.lower()
+    path = parsed.path.lower()
+    if any(path.startswith(p) or f"/{p.lstrip('/')}" in path for p in _JUNK_PATH_PREFIXES):
+        return False
+    suffix = PurePosixPath(path).suffix.lower()
     return suffix not in _BLOCKED_EXTENSIONS
+
+
+def is_tor_unreachable(host: str) -> bool:
+    """Check if domain is behind a TLD that blocks Tor exit nodes.
+
+    .cn domains are behind the Great Firewall and never complete TLS
+    through Tor circuits. .gov.pk has similar geo-blocking. Checked
+    in discovery to avoid 180s wall timeouts on guaranteed failures.
+    """
+    return any(host.endswith(tld) for tld in _TOR_UNREACHABLE_TLDS)
+
+
+def is_researchable_url(url: str) -> bool:
+    """Stricter pre-filter for search discovery — drops junk before ranking.
+
+    Combines is_fetchable_url (technical blocks) with is_low_value_host
+    (noise domains) and Tor-unreachable TLDs. Used in discovery ranking
+    to avoid wasting browser and fallback slots on sites that never
+    produce useful evidence. The agent can still explicitly fetch
+    low-value URLs via url_fetch.
+    """
+    if not is_fetchable_url(url):
+        return False
+    host = normalize_domain(url)
+    if is_low_value_host(host):
+        return False
+    return not is_tor_unreachable(host)
 
 
 def normalize_url(url: str) -> str:
