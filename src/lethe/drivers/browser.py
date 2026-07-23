@@ -29,9 +29,9 @@ import asyncio
 import base64
 import contextlib
 import functools
+import hashlib
 import itertools
 import logging
-import secrets
 from dataclasses import dataclass
 from enum import Enum
 from typing import TYPE_CHECKING, Final, Protocol, cast
@@ -69,17 +69,22 @@ def is_media_signature(data: bytes) -> bool:
 
 
 def proxy_url_for_domain(base_proxy: str, domain: str) -> str:
-    """Inject per-domain SOCKS5 auth for session isolation.
+    """Inject per-domain SOCKS5 auth for circuit isolation.
 
     SOCKS5 proxies that support auth-based isolation (e.g. IsolateSOCKSAuth)
-    assign a separate upstream path per unique user:pass pair. Domain as
-    username groups requests to the same site; random suffix prevents
-    cross-session linkability.
+    assign a separate upstream circuit per unique user:pass pair.
+
+    Uses a deterministic hash of the domain as the password so requests
+    to the same domain reuse the same Tor circuit. Random auth per request
+    caused circuit build storms — hundreds of new circuits for the same
+    domain in a single research session. Deterministic auth gives stable
+    circuits while still isolating different domains from each other.
     """
     parsed = urlparse(base_proxy)
     if parsed.username:
         return base_proxy
-    auth = f"{domain}:{secrets.token_hex(4)}"
+    domain_hash = hashlib.sha256(domain.encode()).hexdigest()[:12]
+    auth = f"{domain}:{domain_hash}"
     replaced = parsed._replace(
         netloc=f"{auth}@{parsed.hostname}" + (f":{parsed.port}" if parsed.port else "")
     )
@@ -229,12 +234,18 @@ class RenderedPage:
     Discriminated union on ``kind``: HTML populates ``html``, PDF
     populates ``pdf_bytes``, VIDEO populates both ``html`` and
     ``media_bytes`` (html available for fallback text extraction).
+
+    ``inner_text`` captures the browser's visible text rendering
+    (``document.body.innerText``). When Trafilatura fails on DOM HTML,
+    inner_text provides a reliable fallback — it reflects what the
+    browser actually displayed, including JS-rendered content.
     """
 
     kind: PageKind
     html: str = ""
     pdf_bytes: bytes = b""
     media_bytes: bytes = b""
+    inner_text: str = ""
 
 
 class BrowserClient:
@@ -256,6 +267,12 @@ class BrowserClient:
         self._browser: Browser | None = None
         self._resolved_url: str | None = None
         self._connect_lock = asyncio.Lock()
+        self._reconnect_attempted = False
+
+    @property
+    def free_slots(self) -> int:
+        """Number of available semaphore slots (for pool load balancing)."""
+        return self._sem._value  # noqa: SLF001
 
     async def _ensure_connected(self) -> Browser:
         """Lazy connect + auto-reconnect on sidecar restart.
@@ -326,6 +343,11 @@ class BrowserClient:
             try:
                 pdf_bytes = await _fetch_pdf_direct(url, timeout_ms, self._proxy_url)
                 if pdf_bytes:
+                    log.info(
+                        "RENDER_OK: url=%s kind=PDF_DIRECT pdf_bytes=%d",
+                        url[:120],
+                        len(pdf_bytes),
+                    )
                     return RenderedPage(kind=PageKind.PDF, pdf_bytes=pdf_bytes)
             except Exception:
                 log.debug(
@@ -352,10 +374,11 @@ class BrowserClient:
                 ctx = await browser.new_context(
                     accept_downloads=True,
                     ignore_https_errors=True,
+                    viewport={"width": 1920, "height": 1080},
                 )
                 page = await ctx.new_page()
                 await page.route(
-                    "**/*.{png,jpg,jpeg,gif,webp,svg,ico,woff,woff2,ttf,eot,css}",
+                    "**/*.{png,jpg,jpeg,gif,webp,svg,ico,woff,woff2,ttf,eot}",
                     lambda route: route.abort(),
                 )
                 cdp = cast("_CDP", await ctx.new_cdp_session(page))
@@ -373,6 +396,22 @@ class BrowserClient:
                     log.debug("RENDER_NO_RESP: url=%s", url[:120])
                     return None
                 if resp.status >= 400:
+                    # Challenge pages (Cloudflare, Akamai) often return 403
+                    # with parseable HTML — capture it instead of discarding.
+                    try:
+                        html = await asyncio.wait_for(page.content(), timeout=5.0)
+                    except Exception:
+                        html = ""
+                    if html and len(html) > 512:
+                        log.info(
+                            "RENDER_HTTP_%d_WITH_BODY: url=%s html_len=%d",
+                            resp.status,
+                            url[:120],
+                            len(html),
+                        )
+                        if len(html) > 2_000_000:
+                            html = html[:2_000_000]
+                        return RenderedPage(kind=PageKind.HTML, html=html)
                     log.debug("RENDER_HTTP_%d: url=%s", resp.status, url[:120])
                     return None
                 kind = _classify_content_type(resp.headers.get("content-type", ""))
@@ -383,6 +422,11 @@ class BrowserClient:
                         return None
                     pdf_bytes = await _fetch_pdf_direct(url, timeout_ms, self._proxy_url)
                     if pdf_bytes:
+                        log.info(
+                            "RENDER_OK: url=%s kind=PDF pdf_bytes=%d",
+                            url[:120],
+                            len(pdf_bytes),
+                        )
                         return RenderedPage(kind=PageKind.PDF, pdf_bytes=pdf_bytes)
                     return None
                 try:
@@ -392,17 +436,60 @@ class BrowserClient:
                     )
                 except Exception:
                     await asyncio.sleep(0.5)
-                html = await asyncio.wait_for(page.content(), timeout=15.0)
+                # Capture both DOM HTML and visible text in parallel.
+                # innerText reflects what the browser actually rendered
+                # (including JS-generated content) — used as extraction
+                # fallback when Trafilatura fails on the DOM structure.
+                html, inner_text = await asyncio.gather(
+                    asyncio.wait_for(page.content(), timeout=15.0),
+                    asyncio.wait_for(
+                        page.evaluate("() => (document.body && document.body.innerText) || ''"),
+                        timeout=5.0,
+                    ),
+                )
                 if len(html) > 2_000_000:
                     html = html[:2_000_000]
+                inner_text = (inner_text or "").strip()
                 media = await asyncio.wait_for(_collect_media(cdp, captured), timeout=20.0)
                 if media:
-                    return RenderedPage(kind=PageKind.VIDEO, html=html, media_bytes=media)
-                return RenderedPage(kind=PageKind.HTML, html=html)
+                    log.info(
+                        "RENDER_OK: url=%s kind=VIDEO html_len=%d media=%d txt_len=%d",
+                        url[:120],
+                        len(html),
+                        len(media),
+                        len(inner_text),
+                    )
+                    return RenderedPage(
+                        kind=PageKind.VIDEO, html=html, media_bytes=media, inner_text=inner_text
+                    )
+                log.info(
+                    "RENDER_OK: url=%s kind=HTML html_len=%d status=%d txt_len=%d",
+                    url[:120],
+                    len(html),
+                    resp.status,
+                    len(inner_text),
+                )
+                return RenderedPage(kind=PageKind.HTML, html=html, inner_text=inner_text)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
                 err_msg = str(exc).split("\n", 1)[0][:100]
+                is_disconnect = any(
+                    s in err_msg
+                    for s in ("Target closed", "Target page", "Browser closed", "disconnected")
+                )
+                if is_disconnect and not getattr(self, "_reconnect_attempted", False):
+                    self._reconnect_attempted = True
+                    log.warning(
+                        "RENDER_RECONNECT: url=%s err=%s — reconnecting and retrying once",
+                        url[:80],
+                        err_msg,
+                    )
+                    self._browser = None
+                    try:
+                        return await self._render_inner(url, timeout_ms=timeout_ms)
+                    finally:
+                        self._reconnect_attempted = False
                 log.warning(
                     "RENDER_FAIL: url=%s err=%s(%s)", url[:80], type(exc).__name__, err_msg
                 )
@@ -448,6 +535,7 @@ class BrowserPool:
         if not cdp_endpoints:
             raise ValueError("At least one CDP endpoint required")
         proxies = proxy_urls or []
+        self._max_pages = max_pages_per_instance
         self._clients = tuple(
             BrowserClient(
                 ep,
@@ -467,11 +555,28 @@ class BrowserPool:
         )
 
     def _next(self) -> BrowserClient:
-        """Thread/coroutine-safe round-robin via atomic counter."""
-        return self._clients[next(self._counter) % len(self._clients)]
+        """Least-loaded selection: pick the client with most free semaphore slots.
+
+        Falls back to round-robin when all clients report equal load.
+        This prevents the structural imbalance where load-blind RR assigns
+        tasks to saturated instances while others sit idle — tasks block on
+        the saturated client's semaphore instead of using free capacity.
+        """
+        if len(self._clients) == 1:
+            return self._clients[0]
+        best_client = self._clients[0]
+        best_free = 0
+        for client in self._clients:
+            free = client.free_slots
+            if free > best_free:
+                best_free = free
+                best_client = client
+        if best_free == 0:
+            return self._clients[next(self._counter) % len(self._clients)]
+        return best_client
 
     async def render(self, url: str, *, timeout_ms: int = 60_000) -> RenderedPage | None:
-        """Render via the next available browser in the pool."""
+        """Render via the least-loaded browser in the pool."""
         return await self._next().render(url, timeout_ms=timeout_ms)
 
     async def close(self) -> None:
