@@ -448,7 +448,9 @@ async def assemble_answer(
         if n_groups > 1:
             _emit_asm(f"Writing section {group_idx + 1} of {n_groups}")
         try:
-            resp = await llm.complete_no_think(system, sections_text, timeout_s=600.0)
+            resp = await llm.complete_no_think(
+                system, sections_text, timeout_s=config.llm_server.timeout_s
+            )
             composed_parts.append(resp.response_text)
         except Exception:
             log.warning(
