@@ -45,7 +45,13 @@ from lethe.embed.static_ops import (
 )
 from lethe.graph.evidence_ingest import clean_for_embedding
 from lethe.graph.schema import EMPTY_EMBEDDING_2D, is_empty_embedding
-from lethe.search.adapters import FetchResult, is_fetchable_url, normalize_domain, normalize_url
+from lethe.search.adapters import (
+    FetchResult,
+    is_fetchable_url,
+    is_researchable_url,
+    normalize_domain,
+    normalize_url,
+)
 from lethe.search.provider import SearchHit, SearXNGProvider  # noqa: TCH001
 
 log = logging.getLogger(__name__)
@@ -570,7 +576,7 @@ class ResearchEngine:
             return [
                 RankedURL(url=hit.url, ga=1.0 / (i + 1))
                 for i, hit in enumerate(all_hits)
-                if is_fetchable_url(hit.url)
+                if is_researchable_url(hit.url)
             ][: self._config.max_discovery_urls]
 
         raw_gas = batch_cosine_similarity(embs, goal_emb)
@@ -579,7 +585,7 @@ class ResearchEngine:
         max_ga = float(all_gas.max()) if len(all_gas) > 0 else 0.0
         discovery_floor = self._ga_floor * _DISCOVERY_GA_RATIO
         ga_floor = max(discovery_floor, max_ga * self._config.research_ga_relative)
-        fetchable = [(i, hit) for i, hit in enumerate(all_hits) if is_fetchable_url(hit.url)]
+        fetchable = [(i, hit) for i, hit in enumerate(all_hits) if is_researchable_url(hit.url)]
         ranked = sorted(
             (RankedURL(url=hit.url, ga=float(all_gas[i])) for i, hit in fetchable),
             key=lambda r: -r.ga,
