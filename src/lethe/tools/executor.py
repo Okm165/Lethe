@@ -32,6 +32,16 @@ _FETCH_URL_CONCURRENCY: Final[int] = 8
 _MAX_QUERIES: Final[int] = 20
 """Max queries per web_search call — prevents LLM from flooding research."""
 
+_WEB_SEARCH_CONCURRENCY: Final[int] = 4
+"""Max concurrent research sessions across all web_search calls.
+
+Without this cap, N queries from asyncio.gather all enter
+ResearchEngine._session_sem (default 8) simultaneously, and each session
+can spawn up to max_inflight fetch tasks — creating up to 64 concurrent
+browser tab requests against 24 total tab slots. Capping at 4 ensures
+the browser pool stays ~50-67% utilized without queueing storms."""
+_web_search_sem = asyncio.Semaphore(_WEB_SEARCH_CONCURRENCY)
+
 _MAX_URLS: Final[int] = 20
 """Max URLs per fetch_url call — prevents unbounded browser spawns."""
 
@@ -255,17 +265,19 @@ async def execute_tool(
         topics = [q[:60] for q, _ in non_cached[:3]]
         _emit(f"Searching: {'; '.join(topics)}")
 
-    fresh_results = await asyncio.gather(
-        *(
-            _run_web_research(
+    async def _gated_research(q: str, q_emb: np.ndarray) -> ToolResult:
+        """Cap concurrent research entries before ResearchEngine._session_sem."""
+        async with _web_search_sem:
+            return await _run_web_research(
                 research_engine,
                 q,
                 q_emb,
                 session_pressure=session_pressure,
                 time_budget_s=time_budget_s,
             )
-            for q, q_emb in non_cached
-        ),
+
+    fresh_results = await asyncio.gather(
+        *(_gated_research(q, q_emb) for q, q_emb in non_cached),
         return_exceptions=True,
     )
 
