@@ -81,10 +81,12 @@ engines:
     retry_on_http_error: true
 
   - name: semantic scholar
-    disabled: true
-    timeout: 25
-    weight: 1.0
+    disabled: false
+    timeout: 30
+    weight: 1.5
     retry_on_http_error: true
+    # Re-enabled: provides high-quality academic results that complement
+    # arXiv and crossref. Increases engine diversity when Brave is down.
 
   - name: google
     disabled: true
@@ -99,16 +101,23 @@ engines:
     retry_on_http_error: true
 
   - name: duckduckgo
-    disabled: false
+    disabled: true
     timeout: 15
     weight: 2.5
     retry_on_http_error: true
+    # Disabled: persistent CAPTCHA/VQD failures — "VQD missed (page: 2)"
+    # adds 15s timeout latency per query with zero results returned.
+    # Bing + Brave carry general-web search.
 
   - name: brave
-    disabled: true
-    timeout: 15
-    weight: 0.5
+    disabled: false
+    timeout: 25
+    weight: 2.0
     retry_on_http_error: true
+    # Re-enabled as DuckDuckGo replacement — diversifies general-web
+    # without the CAPTCHA issues. Weight 2.0 (below Bing 3.0).
+    # Timeout raised from 15→25s to reduce intermittent ENGINES_DOWN
+    # (23 failures in last session due to aggressive timeout).
 
   - name: wikipedia
     timeout: 15
