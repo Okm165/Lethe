@@ -37,7 +37,7 @@ from lethe.embed.signals import (
     compute_iteration_signals,
 )
 from lethe.embed.spectral import SharedSVD, warp_toward_goal
-from lethe.embed.static_ops import cosine_similarity, normalize_cosine, unit_vector
+from lethe.embed.static_ops import cosine_similarity, normalize_cosine
 from lethe.graph.indexes import (
     NliScores,
     commit_similar_sync,
@@ -414,12 +414,16 @@ async def iterate(
                     return None
                 root_node = all_nodes[root_task_id]
                 assert isinstance(root_node, TaskNode)
-                goal_doc_emb = root_node.embedding
 
                 ga_map: dict[NodeId, float] = {}
 
                 pressure = budget.pressure
-                gap_unit, unexplored = goal_projected_gap(goal_doc_emb, prev_signals.shared_svd)
+                # Use goal_query_emb for both warp direction AND GA measurement.
+                # Previously warped toward goal_doc_emb but measured GA against
+                # goal_query_emb — asymmetric embedding prefixes meant warp could
+                # ANTI-ALIGN tasks (moving in doc-space doesn't help query-space GA).
+                # Unifying to query-space ensures warp and scoring share geometry.
+                gap_unit, unexplored = goal_projected_gap(goal_query_emb, prev_signals.shared_svd)
                 gap_dir = gap_unit * unexplored
 
                 svd = prev_signals.shared_svd
@@ -429,7 +433,7 @@ async def iterate(
                 _n_warp_hurt = 0
                 for i, rt in enumerate(ready_tasks):
                     if rt.has_embedding:
-                        warped = warp_toward_goal(rt.embedding, goal_doc_emb, pressure, gap_dir)
+                        warped = warp_toward_goal(rt.embedding, goal_query_emb, pressure, gap_dir)
                         raw_ga = cosine_similarity(warped, goal_query_emb)
                         pre_warp_ga = normalize_cosine(
                             cosine_similarity(rt.embedding, goal_query_emb)
@@ -455,10 +459,11 @@ async def iterate(
                 if _n_warp_hurt > len(ready_tasks) * 0.5:
                     log.warning(
                         "WARP_DIVERGENCE: %d/%d tasks lost GA from warp "
-                        "— goal_doc_emb and goal_query_emb may diverge "
-                        "(cross-prefix asymmetry)",
+                        "— gap direction may be anti-aligned with "
+                        "current task embeddings (pressure=%.3f)",
                         _n_warp_hurt,
                         len(ready_tasks),
+                        pressure,
                     )
 
                 dw_map = task_depth_weights(all_nodes, root_task_id, edges=all_edges)
@@ -549,8 +554,14 @@ async def iterate(
                     1 for e in desired_edges if e.props.confidence >= NLI_SCORING_THRESHOLD
                 )
                 budget.nli_coverage = n_enriched / max(len(desired_edges), 1)
+            elif n_evidence_pre >= 2:
+                # Edges expected but none produced — keep previous coverage
+                pass
             else:
-                budget.nli_coverage = 1.0
+                # Cold start (< 2 evidence nodes) — NLI not applicable yet.
+                # Previously set to 1.0 which inflated the ψ NLI gate,
+                # allowing premature convergence before any NLI ran.
+                budget.nli_coverage = 0.0
 
             if has_nli_work:
                 _nli_await_t0 = time.perf_counter()
@@ -1204,6 +1215,14 @@ async def _apply_and_finalize_inner(
         n_ev_post,
     )
 
+    # Use POST-iteration evidence IDs so incremental similarity sync
+    # in the next iteration correctly identifies delta (new_node_ids).
+    # Previously returned pre_apply_evidence_ids, causing iter N+1 to
+    # treat all evidence as "new" → full O(n²) similarity instead of O(Δ×n).
+    post_apply_evidence_ids = frozenset(
+        str(nid) for nid, n in all_nodes_post.items() if isinstance(n, EvidenceNode)
+    )
+
     return IterationResult(
         task_id=task.id,
         ops_applied=ops_applied,
@@ -1215,7 +1234,7 @@ async def _apply_and_finalize_inner(
         n_tasks_done=n_done,
         n_evidence=n_ev_post,
         evidence_delta=n_ev_post - n_evidence_pre,
-        evidence_ids=pre_apply_evidence_ids,
+        evidence_ids=post_apply_evidence_ids,
         pending_nli_task=nli_bg_task,
     )
 
@@ -1256,20 +1275,12 @@ async def _compute_signals(
             result_emb = state_emb_prev
             _emb_source = "state_emb_prev"
         else:
-            result_emb = unit_vector(np.mean(ev_embs, axis=0).astype(np.float32))
-            _emb_source = "evidence_centroid"
+            result_emb = task_emb
+            _emb_source = "task_embedding_cold_start"
     else:
         result_emb = task_emb
         _emb_source = "task_embedding_fallback"
-    if _emb_source == "evidence_centroid":
-        log.warning(
-            "SIGNAL_EMB_CENTROID: result_emb is evidence mean (n_ev=%d) — "
-            "novelty structurally suppressed (centroid ≈ corpus center), "
-            "convergence may trigger early",
-            ev_embs.shape[0],
-        )
-    else:
-        log.debug("SIGNAL_EMB_SOURCE: result_emb from %s (n_ev=%d)", _emb_source, ev_embs.shape[0])
+    log.debug("SIGNAL_EMB_SOURCE: result_emb from %s (n_ev=%d)", _emb_source, ev_embs.shape[0])
 
     signal_inputs = SignalInputs(
         task_emb=task_emb,
