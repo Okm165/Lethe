@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import time
 import uuid
 from contextlib import asynccontextmanager
 from dataclasses import asdict
@@ -58,6 +60,9 @@ _SHORT_ID_HEX_LEN: Final[int] = 4
 
 _SHORT_ID_FALLBACK_HEX_LEN: Final[int] = 6
 """Hex chars in fallback IDs after exhausting retries."""
+
+_SESSION_RETENTION_DAYS: Final[int] = int(os.environ.get("LETHE_SESSION_RETENTION_DAYS", "7"))
+"""Days to retain session data. Sessions older than this are pruned on startup."""
 
 _RESET_MAX_ATTEMPTS: Final[int] = 3
 """Neo4j retry attempts for reset_tasks."""
@@ -117,22 +122,78 @@ class GraphStore:
             await session.run(
                 "CREATE INDEX node_session_id IF NOT EXISTS FOR (n:Node) ON (n.session_id)"
             )
+            await session.run("DROP CONSTRAINT task_short_id_unique IF EXISTS")
+            await session.run("DROP CONSTRAINT evidence_short_id_unique IF EXISTS")
             await session.run(
                 "CREATE CONSTRAINT task_short_id_unique IF NOT EXISTS "
-                "FOR (n:Task) REQUIRE n.short_id IS UNIQUE"
+                "FOR (n:Task) REQUIRE (n.session_id, n.short_id) IS UNIQUE"
             )
             await session.run(
                 "CREATE CONSTRAINT evidence_short_id_unique IF NOT EXISTS "
-                "FOR (n:Evidence) REQUIRE n.short_id IS UNIQUE"
+                "FOR (n:Evidence) REQUIRE (n.session_id, n.short_id) IS UNIQUE"
             )
-            result = await session.run(
-                "MATCH (n:Node) WHERE n.short_id IS NOT NULL RETURN n.short_id AS sid"
-            )
+            if self._session_id:
+                result = await session.run(
+                    "MATCH (n:Node) WHERE n.short_id IS NOT NULL "
+                    "AND n.session_id = $sid RETURN n.short_id AS sid",
+                    sid=self._session_id,
+                )
+            else:
+                result = await session.run(
+                    "MATCH (n:Node) WHERE n.short_id IS NOT NULL RETURN n.short_id AS sid"
+                )
             records = await result.data()
             for rec in records:
                 self._used_short_ids.add(rec["sid"])
             if records:
                 log.info("SHORT_ID_HYDRATE: loaded %d existing short IDs", len(records))
+            await self._cleanup_old_sessions(session)
+
+    async def _cleanup_old_sessions(self, session: AsyncSession) -> None:
+        """Remove nodes and edges from sessions older than retention period.
+
+        Runs in batches to avoid long-running transactions. Only affects
+        sessions with a non-empty session_id and a created_at timestamp.
+        Skips the current session to prevent deleting active work.
+        """
+        if _SESSION_RETENTION_DAYS <= 0:
+            return
+        cutoff = time.time() - (_SESSION_RETENTION_DAYS * 86_400)
+        result = await session.run(
+            "MATCH (n:Node) "
+            "WHERE n.session_id IS NOT NULL AND n.session_id <> '' "
+            "AND n.session_id <> $current_session "
+            "AND n.created_at IS NOT NULL AND n.created_at < $cutoff "
+            "WITH n LIMIT 5000 "
+            "DETACH DELETE n "
+            "RETURN count(*) AS deleted",
+            cutoff=cutoff,
+            current_session=self._session_id,
+        )
+        record = await result.single()
+        deleted = record["deleted"] if record else 0
+        if deleted > 0:
+            log.info(
+                "SESSION_CLEANUP: deleted %d nodes older than %d days",
+                deleted,
+                _SESSION_RETENTION_DAYS,
+            )
+            while deleted >= 5000:
+                result = await session.run(
+                    "MATCH (n:Node) "
+                    "WHERE n.session_id IS NOT NULL AND n.session_id <> '' "
+                    "AND n.session_id <> $current_session "
+                    "AND n.created_at IS NOT NULL AND n.created_at < $cutoff "
+                    "WITH n LIMIT 5000 "
+                    "DETACH DELETE n "
+                    "RETURN count(*) AS deleted",
+                    cutoff=cutoff,
+                    current_session=self._session_id,
+                )
+                record = await result.single()
+                deleted = record["deleted"] if record else 0
+                if deleted > 0:
+                    log.info("SESSION_CLEANUP: batch deleted %d more nodes", deleted)
 
     def next_short_id(self, prefix: ShortIdPrefix) -> ShortId:
         """Generate hex short IDs with collision retry: t-a3f1, e-7c0b, etc."""
@@ -236,6 +297,24 @@ class GraphStore:
             "MATCH (n:Node {id: $id}) SET n += $props",
             id=str(node_id),
             props=props,
+        )
+
+    async def persist_final_answer(
+        self,
+        tx: Tx,
+        root_id: NodeId,
+        answer: str,
+    ) -> None:
+        """Write the assembled final answer to the root task node.
+
+        Bypasses terminal-immutability (P5) because the answer is produced
+        *after* the agent loop closes the task.  Only ``result_summary`` is
+        touched — no status change, no embedding overwrite.
+        """
+        await tx.run(
+            "MATCH (n:Task {id: $id}) SET n.result_summary = $answer",
+            id=str(root_id),
+            answer=answer,
         )
 
     async def get_node(

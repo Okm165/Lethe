@@ -14,11 +14,9 @@ Usage in ``main.run()``:
 
 from __future__ import annotations
 
+import asyncio
+from contextlib import suppress
 from contextvars import ContextVar
-from typing import TYPE_CHECKING
-
-if TYPE_CHECKING:
-    import asyncio
 
 _progress_var: ContextVar[asyncio.Queue[str] | None] = ContextVar("_progress_var", default=None)
 
@@ -32,4 +30,5 @@ def emit(detail: str) -> None:
     """Emit a progress event if a queue is bound."""
     q = _progress_var.get()
     if q is not None:
-        q.put_nowait(detail)
+        with suppress(asyncio.QueueFull):
+            q.put_nowait(detail)

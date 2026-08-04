@@ -12,7 +12,7 @@ import asyncio
 import logging
 import time
 from collections import Counter, deque
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Final
 
 import httpx
@@ -21,6 +21,7 @@ import numpy as np
 from lethe.din.operations import (
     CallOp,
     ComposeOp,
+    ContinueOp,
     CreateOp,
     DeadEndOp,
     DINOperation,
@@ -219,6 +220,7 @@ class _IngestItem:
     so that Phase 3 can map batch-embedded vectors back to their
     originating CallOp and task node for PRODUCED edge creation.
     ``query_emb``: GA reference — query-local when available, else session goal.
+    ``precomputed_emb``: when non-empty, skip re-embedding for this item.
     """
 
     body: str
@@ -229,6 +231,7 @@ class _IngestItem:
     src_desc: str
     call_idx: int
     query_emb: np.ndarray
+    precomputed_emb: np.ndarray = field(default_factory=lambda: np.empty(0))
 
 
 @dataclass(frozen=True, slots=True)
@@ -716,7 +719,6 @@ async def _apply_compose(op: ComposeOp, op_idx: int, c: _OpCtx) -> None:
 async def _apply_synthesize(op: SynthesizeOp, op_idx: int, c: _OpCtx) -> None:
     pre = c.pre_embs.get(op_idx)
     if pre is not None:
-        syn_et = pre.resolved_text
         syn_emb = pre.vec
     else:
         syn_et = op.embed_text or clean_for_embedding(op.summary)
@@ -858,6 +860,8 @@ async def apply_graph_ops(
     ordered_ops = _compose_last(operations)
 
     for op_idx, op in ordered_ops:
+        if isinstance(op, ContinueOp):
+            continue
         try:
             if isinstance(op, CreateOp):
                 await _apply_create(op, op_idx, c)
@@ -871,10 +875,8 @@ async def apply_graph_ops(
                 await _apply_call(op, c)
             elif isinstance(op, ComposeOp):
                 await _apply_compose(op, op_idx, c)
-            elif isinstance(op, SynthesizeOp):
+            elif isinstance(op, SynthesizeOp):  # pyright: ignore[reportUnnecessaryIsInstance]
                 await _apply_synthesize(op, op_idx, c)
-            else:
-                pass
         except ImmutableNodeError as exc:
             c.op_failures += 1
             log.warning("OP_IMMUTABLE: op=%s ref=%s node=%s", type(op).__name__, _op_ref(op), exc)
@@ -1018,8 +1020,19 @@ async def execute_calls_and_ingest(
         ev_items = result.evidence_items
         src_desc = f"tool:{pc.op.tool_name}"
         call_item_counts[call_idx] = len(ev_items)
+        has_precomputed = (
+            result.evidence_embeddings.ndim == 2
+            and result.evidence_embeddings.shape[0] == len(ev_items)
+        )
+        if not has_precomputed and result.evidence_embeddings.size > 0:
+            log.warning(
+                "EV_EMBED_MISMATCH: tool=%s emb_shape=%s ev_count=%d",
+                pc.op.tool_name,
+                result.evidence_embeddings.shape,
+                len(ev_items),
+            )
 
-        for item in ev_items:
+        for item_idx, item in enumerate(ev_items):
             if not item:
                 continue
             raw_url = extract_evidence_url(item)
@@ -1034,6 +1047,7 @@ async def execute_calls_and_ingest(
                 batch_url_dedup_count += 1
                 continue
             batch_fps.add(fp)
+            pre_emb = result.evidence_embeddings[item_idx] if has_precomputed else np.empty(0)
             ingest_queue.append(
                 _IngestItem(
                     body=body,
@@ -1046,6 +1060,7 @@ async def execute_calls_and_ingest(
                     query_emb=(
                         result.query_emb if result.query_emb.shape[0] > 0 else goal_query_emb
                     ),
+                    precomputed_emb=pre_emb,
                 )
             )
 
@@ -1053,15 +1068,45 @@ async def execute_calls_and_ingest(
     if ingest_queue:
         embed_t0 = time.perf_counter()
         embed_dim = config.embed_server.model_dimensions
-        embed_texts = [clean_for_embedding(item.body) for item in ingest_queue]
-        batch_embs = await _embed_in_slices(embedder, embed_texts, embed_dim)
-        embed_dt = time.perf_counter() - embed_t0
-        log.info(
-            "EV_DEDUP_EMBED: n=%d duration=%.1fs rate=%.1f/s",
-            len(ingest_queue),
-            embed_dt,
-            len(ingest_queue) / max(embed_dt, 0.01),
+        n_precomputed = sum(
+            1 for item in ingest_queue if item.precomputed_emb.shape[0] == embed_dim
         )
+        if n_precomputed == len(ingest_queue):
+            batch_embs = np.stack([item.precomputed_emb for item in ingest_queue])
+            embed_dt = time.perf_counter() - embed_t0
+            log.info("EV_EMBED_CACHED: n=%d (all pre-computed, skipped GPU)", len(ingest_queue))
+        elif n_precomputed > 0:
+            rows: list[np.ndarray] = []
+            to_embed_idx: list[int] = []
+            for i, item in enumerate(ingest_queue):
+                if item.precomputed_emb.shape[0] == embed_dim:
+                    rows.append(item.precomputed_emb)
+                else:
+                    to_embed_idx.append(i)
+                    rows.append(np.empty(0))
+            embed_texts = [clean_for_embedding(ingest_queue[i].body) for i in to_embed_idx]
+            fresh_embs = await _embed_in_slices(embedder, embed_texts, embed_dim)
+            for j, idx in enumerate(to_embed_idx):
+                rows[idx] = fresh_embs[j]
+            batch_embs = np.stack(rows)
+            embed_dt = time.perf_counter() - embed_t0
+            log.info(
+                "EV_EMBED_PARTIAL: n=%d precomputed=%d fresh=%d duration=%.1fs",
+                len(ingest_queue),
+                n_precomputed,
+                len(to_embed_idx),
+                embed_dt,
+            )
+        else:
+            embed_texts = [clean_for_embedding(item.body) for item in ingest_queue]
+            batch_embs = await _embed_in_slices(embedder, embed_texts, embed_dim)
+            embed_dt = time.perf_counter() - embed_t0
+            log.info(
+                "EV_DEDUP_EMBED: n=%d duration=%.1fs rate=%.1f/s",
+                len(ingest_queue),
+                embed_dt,
+                len(ingest_queue) / max(embed_dt, 0.01),
+            )
 
     ev_index = graph_result.ev_index
     all_nodes = graph_result.all_nodes

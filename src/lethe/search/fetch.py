@@ -13,6 +13,7 @@ import asyncio
 import itertools
 import logging
 import re
+import time as _time
 from typing import TYPE_CHECKING, Final
 
 import httpx
@@ -31,6 +32,74 @@ log = logging.getLogger(__name__)
 
 _FALLBACK_MAX_BODY: Final[int] = 5 * 1024 * 1024
 _FALLBACK_MAX_PDF: Final[int] = 10 * 1024 * 1024
+
+_DIRECT_ACCESS_DOMAINS: Final[frozenset[str]] = frozenset(
+    {
+        # EU institutions — public legislative content, no anonymization needed
+        "europa.eu",
+        "ec.europa.eu",
+        "eur-lex.europa.eu",
+        "consilium.europa.eu",
+        # US government — public records, Tor-blocked on many .gov sites
+        "congress.gov",
+        "govinfo.gov",
+        "senate.gov",
+        "house.gov",
+        "whitehouse.gov",
+        "gao.gov",
+        "cbo.gov",
+        "federalregister.gov",
+        "regulations.gov",
+        "supremecourt.gov",
+        "uscourts.gov",
+        "justice.gov",
+        "state.gov",
+        "treasury.gov",
+        "sec.gov",
+        "ftc.gov",
+        "fcc.gov",
+        "epa.gov",
+        "nih.gov",
+        "cdc.gov",
+        "fda.gov",
+        "nasa.gov",
+        "nsf.gov",
+        "ed.gov",
+        # Academic / open-access — direct HTTP is faster and always works
+        "arxiv.org",
+        "github.com",
+        "githubusercontent.com",
+        "scholar.google.com",
+        "pubmed.ncbi.nlm.nih.gov",
+        # UK government
+        "gov.uk",
+        "legislation.gov.uk",
+        "parliament.uk",
+    }
+)
+"""Domains served via direct HTTP (no CloakBrowser, no Tor proxy).
+
+These are public institutions and open-access sites that:
+1. Don't require anonymization (public legislative/academic content)
+2. Often block Tor exit nodes (46 congress.gov failures in CLARITY session)
+3. Respond faster and more reliably via direct HTTP
+The domain match is suffix-based: 'congress.gov' matches 'www.congress.gov'."""
+
+_ARXIV_MIN_GAP_S: Final[float] = 3.0
+"""arXiv API TOS requests ≤1 req/3s. Rate-limit direct HTTP fetches."""
+_arxiv_lock = asyncio.Lock()
+_arxiv_last_ts: float = 0.0
+
+
+async def _arxiv_rate_limit() -> None:
+    """Enforce arXiv's 1-request-per-3-seconds policy."""
+    global _arxiv_last_ts
+    async with _arxiv_lock:
+        gap = _ARXIV_MIN_GAP_S - (_time.monotonic() - _arxiv_last_ts)
+        if gap > 0:
+            await asyncio.sleep(gap)
+        _arxiv_last_ts = _time.monotonic()
+
 
 _GITHUB_BLOB_RE = re.compile(
     r"^(https?://github\.com/[^/]+/[^/]+/)blob/(.+)$",
@@ -89,7 +158,7 @@ class BoundedCrawlProvider:
         self._fallback_sem = asyncio.Semaphore(fallback_concurrency)
         self._proxy_pool: tuple[str, ...] = tuple(proxy_urls) if proxy_urls else ()
         self._proxy_counter = itertools.count()
-        self._fallback_timeout = page_timeout_ms / 1000.0
+        self._fallback_timeout = min(page_timeout_ms / 1000.0, 45.0)
         if self._proxy_pool:
             log.info(
                 "CRAWLER_INIT: fallback via %d proxy(ies): %s",
@@ -105,7 +174,7 @@ class BoundedCrawlProvider:
         Browser render first, HTTP fallback on failure. Total per-URL
         time capped to prevent PyAV/STT/Tor stalls from burning minutes.
         """
-        wall_clock_s = self._page_timeout_ms / 1000.0 + 90.0
+        wall_clock_s = self._page_timeout_ms / 1000.0 + 30.0
         try:
             return await asyncio.wait_for(self._fetch_one_inner(url), timeout=wall_clock_s)
         except TimeoutError:
@@ -114,13 +183,25 @@ class BoundedCrawlProvider:
 
     async def _fetch_one_inner(self, url: str) -> FetchResult:
         url = _rewrite_github_blob(url)
+        domain = normalize_domain(url)
+        is_direct = any(domain == d or domain.endswith(f".{d}") for d in _DIRECT_ACCESS_DOMAINS)
+        if is_direct:
+            if "arxiv.org" in domain:
+                await _arxiv_rate_limit()
+            return await self._fetch_fallback(url)
         rendered = await self._browser.render(url, timeout_ms=self._page_timeout_ms)
         if rendered:
             try:
                 result = await self._extract(url, rendered)
                 if result.chunks:
+                    log.info(
+                        "BROWSER_EXTRACT_OK: url=%s kind=%s chunks=%d",
+                        url[:100],
+                        rendered.kind.value,
+                        len(result.chunks),
+                    )
                     return result
-            except (OSError, ValueError) as exc:
+            except Exception as exc:
                 msg = str(exc).split("\n", 1)[0][:100]
                 log.warning(
                     "ADAPTER_FAIL: url=%s kind=%s %s(%s)",
@@ -142,7 +223,7 @@ class BoundedCrawlProvider:
         Returns EMPTY_FETCH only when all paths produce nothing.
         """
         if rendered.kind == PageKind.PDF:
-            result = pdf_adapter.process_pdf(url, rendered.pdf_bytes)
+            result = await asyncio.to_thread(pdf_adapter.process_pdf, url, rendered.pdf_bytes)
             return result if result.chunks else EMPTY_FETCH
 
         if rendered.kind == PageKind.VIDEO and rendered.media_bytes:
@@ -177,9 +258,15 @@ class BoundedCrawlProvider:
                     url[:120],
                     len(rendered.media_bytes),
                 )
-        result = html_adapter.process_page(url, rendered.html)
+        inner_text = getattr(rendered, "inner_text", "")
+        result = await asyncio.to_thread(html_adapter.process_page, url, rendered.html, inner_text)
         if not result.chunks:
-            log.debug("EXTRACT_EMPTY: url=%s html_len=%d", url[:120], len(rendered.html))
+            log.warning(
+                "EXTRACT_EMPTY: url=%s html_len=%d txt_len=%d",
+                url[:120],
+                len(rendered.html),
+                len(inner_text),
+            )
         return result
 
     def _next_proxy(self) -> str:
@@ -188,41 +275,68 @@ class BoundedCrawlProvider:
             return ""
         return self._proxy_pool[next(self._proxy_counter) % len(self._proxy_pool)]
 
+    _FALLBACK_MAX_ATTEMPTS: int = 3
+
     async def _fetch_fallback(self, url: str) -> FetchResult:
         """Fallback HTTP fetch + Trafilatura extraction.
 
         When proxies are configured, round-robins across the pool with
         per-domain isolation via IsolateSOCKSAuth — distributes fallback
         traffic across all Tor instances instead of saturating one.
+
+        On transient failure (network error, Tor circuit timeout), rotates
+        to the next proxy and retries up to ``_FALLBACK_MAX_ATTEMPTS`` times.
+        Auth-blocked responses (401/403) are never retried.
+
+        Public government/academic domains that block Tor get direct access
+        (no anonymization needed for public legislative content).
         """
         url = _rewrite_github_blob(url)
         domain = normalize_domain(url)
-        base_proxy = self._next_proxy()
-        proxy = proxy_url_for_domain(base_proxy, domain) if base_proxy else None
-        async with self._fallback_sem:
-            try:
-                async with httpx.AsyncClient(
-                    headers=_FALLBACK_HEADERS,
-                    follow_redirects=True,
-                    timeout=self._fallback_timeout,
-                    limits=httpx.Limits(max_connections=2, max_keepalive_connections=1),
-                    proxy=proxy,
-                ) as client:
-                    resp = await client.get(url)
-            except (httpx.HTTPError, OSError) as exc:
-                log.warning(
-                    "FALLBACK_FAIL: url=%s %s(%s)",
-                    url[:80],
-                    type(exc).__name__,
-                    str(exc)[:80],
-                )
-                return EMPTY_FETCH
+        needs_direct = any(domain == d or domain.endswith(f".{d}") for d in _DIRECT_ACCESS_DOMAINS)
+        max_attempts = (
+            1 if needs_direct else min(self._FALLBACK_MAX_ATTEMPTS, len(self._proxy_pool) or 1)
+        )
+        for attempt in range(max_attempts):
+            base_proxy = self._next_proxy() if not needs_direct else ""
+            proxy = proxy_url_for_domain(base_proxy, domain) if base_proxy else None
+            async with self._fallback_sem:
+                try:
+                    async with httpx.AsyncClient(
+                        headers=_FALLBACK_HEADERS,
+                        follow_redirects=True,
+                        timeout=self._fallback_timeout,
+                        limits=httpx.Limits(max_connections=2, max_keepalive_connections=1),
+                        proxy=proxy,
+                    ) as client:
+                        resp = await client.get(url)
+                    break
+                except (httpx.HTTPError, OSError) as exc:
+                    if attempt < max_attempts - 1:
+                        log.debug(
+                            "FALLBACK_RETRY: url=%s attempt=%d/%d %s — rotating proxy",
+                            url[:80],
+                            attempt + 1,
+                            max_attempts,
+                            type(exc).__name__,
+                        )
+                        continue
+                    log.warning(
+                        "FALLBACK_FAIL: url=%s %s(%s) attempts=%d",
+                        url[:80],
+                        type(exc).__name__,
+                        str(exc)[:80],
+                        max_attempts,
+                    )
+                    return EMPTY_FETCH
+        else:
+            return EMPTY_FETCH
 
         if resp.status_code >= 400:
-            if resp.status_code == 403:
-                log.warning("FALLBACK_HTTP_403: url=%s", url[:100])
-            else:
-                log.debug("FALLBACK_HTTP_%d: url=%s", resp.status_code, url[:100])
+            if resp.status_code in (401, 403):
+                log.warning("FALLBACK_HTTP_%d: url=%s", resp.status_code, url[:100])
+                return FetchResult(url=url, chunks=(), auth_blocked=True)
+            log.debug("FALLBACK_HTTP_%d: url=%s", resp.status_code, url[:100])
             return EMPTY_FETCH
 
         body_size = len(resp.content)
@@ -247,7 +361,7 @@ class BoundedCrawlProvider:
                 )
                 return EMPTY_FETCH
             if pdf_bytes:
-                result = pdf_adapter.process_pdf(url, pdf_bytes)
+                result = await asyncio.to_thread(pdf_adapter.process_pdf, url, pdf_bytes)
                 if result.chunks:
                     log.info("FALLBACK_PDF_OK: url=%s chunks=%d", url[:100], len(result.chunks))
                     return result
@@ -257,9 +371,9 @@ class BoundedCrawlProvider:
         if not html:
             return EMPTY_FETCH
 
-        result = html_adapter.process_page(url, html)
+        result = await asyncio.to_thread(html_adapter.process_page, url, html)
         if not result.chunks:
-            log.debug("FALLBACK_EXTRACT_EMPTY: url=%s", url[:80])
+            log.warning("FALLBACK_EXTRACT_EMPTY: url=%s html_len=%d", url[:80], len(html))
             return EMPTY_FETCH
 
         log.info("FALLBACK_OK: url=%s chunks=%d", url[:100], len(result.chunks))

@@ -173,7 +173,10 @@ def _infer_sub_batch(premises: list[str], hypotheses: list[str]) -> list[list[fl
 
 
 async def classify_batch(request: Request) -> JSONResponse:
-    body: dict[str, Any] = await request.json()
+    try:
+        body: dict[str, Any] = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON"}, status_code=400)
     pairs: list[dict[str, str]] = body.get("pairs", [])
     if not pairs:
         return JSONResponse([])
@@ -212,9 +215,70 @@ async def classify_batch(request: Request) -> JSONResponse:
     )
 
 
+async def classify_bidirectional(request: Request) -> JSONResponse:
+    """Classify pairs in both directions in a single GPU pass.
+
+    Input: {"pairs": [{"premise": "...", "hypothesis": "..."}]}
+    Output: [{"fwd": {scores}, "bwd": {scores}}]
+
+    Internally interleaves fwd (A→B) and bwd (B→A) into one batch,
+    halving HTTP round-trips vs two /classify_batch calls.
+    """
+    try:
+        body: dict[str, Any] = await request.json()
+    except Exception:
+        return JSONResponse({"error": "Invalid JSON"}, status_code=400)
+    pairs: list[dict[str, str]] = body.get("pairs", [])
+    if not pairs:
+        return JSONResponse([])
+
+    premises_fwd = [p.get("premise", "") for p in pairs]
+    hypotheses_fwd = [p.get("hypothesis", "") for p in pairs]
+    all_premises = premises_fwd + hypotheses_fwd
+    all_hypotheses = hypotheses_fwd + premises_fwd
+
+    try:
+        all_probs = _infer_sub_batch(all_premises, all_hypotheses)
+    except Exception as exc:
+        _log.error(
+            "NLI_BIDI_FAIL: %s(%s) — returning neutral for %d pairs",
+            type(exc).__name__,
+            str(exc)[:120],
+            len(pairs),
+        )
+        neutral_scores = {"entailment": 0.0, "neutral": 1.0, "contradiction": 0.0}
+        return JSONResponse(
+            [{"fwd": neutral_scores, "bwd": neutral_scores, "oom": False}] * len(pairs)
+        )
+
+    n = len(pairs)
+    e_idx, n_idx, c_idx = _label_indices
+    results = []
+    for i in range(n):
+        fwd_row = all_probs[i]
+        bwd_row = all_probs[n + i]
+        fwd_oom = bool(len(fwd_row) > 3 and fwd_row[3])
+        bwd_oom = bool(len(bwd_row) > 3 and bwd_row[3])
+        results.append({
+            "fwd": {
+                "entailment": fwd_row[e_idx],
+                "neutral": fwd_row[n_idx],
+                "contradiction": fwd_row[c_idx],
+            },
+            "bwd": {
+                "entailment": bwd_row[e_idx],
+                "neutral": bwd_row[n_idx],
+                "contradiction": bwd_row[c_idx],
+            },
+            "oom": fwd_oom or bwd_oom,
+        })
+    return JSONResponse(results)
+
+
 routes = [
     Route("/health", health, methods=["GET"]),
     Route("/classify_batch", classify_batch, methods=["POST"]),
+    Route("/classify_bidirectional", classify_bidirectional, methods=["POST"]),
 ]
 
 app = Starlette(routes=routes)

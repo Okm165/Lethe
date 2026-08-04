@@ -23,15 +23,15 @@ search:
   safe_search: 0
   autocomplete: ""
   default_lang: "en"
-  ban_time_on_fail: 2
-  max_ban_time_on_fail: 20
+  ban_time_on_fail: 30
+  max_ban_time_on_fail: 600
   suspended_times:
-    SearxEngineAccessDenied: 10
-    SearxEngineCaptcha: 20
-    SearxEngineTooManyRequests: 8
-    cf_SearxEngineCaptcha: 20
-    cf_SearxEngineAccessDenied: 10
-    recaptcha_SearxEngineCaptcha: 20
+    SearxEngineAccessDenied: 600
+    SearxEngineCaptcha: 600
+    SearxEngineTooManyRequests: 120
+    cf_SearxEngineCaptcha: 600
+    cf_SearxEngineAccessDenied: 600
+    recaptcha_SearxEngineCaptcha: 600
   formats:
     - html
     - json
@@ -47,19 +47,19 @@ ui:
 
 engines:
   - name: startpage
-    disabled: false
+    disabled: true
     timeout: 20
     weight: 3.0
     retry_on_http_error: true
 
   - name: google news
-    disabled: false
+    disabled: true
     timeout: 20
     weight: 2.5
     retry_on_http_error: true
 
   - name: google scholar
-    disabled: false
+    disabled: true
     timeout: 20
     weight: 2.0
     retry_on_http_error: true
@@ -76,17 +76,20 @@ engines:
     retry_on_http_error: true
 
   - name: arxiv
-    timeout: 25
+    timeout: 40
     weight: 1.0
     retry_on_http_error: true
 
   - name: semantic scholar
-    timeout: 25
-    weight: 1.0
+    disabled: false
+    timeout: 30
+    weight: 1.5
     retry_on_http_error: true
+    # Re-enabled: provides high-quality academic results that complement
+    # arXiv and crossref. Increases engine diversity when Brave is down.
 
   - name: google
-    disabled: false
+    disabled: true
     timeout: 20
     weight: 1.0
     retry_on_http_error: true
@@ -94,20 +97,27 @@ engines:
   - name: bing
     disabled: false
     timeout: 15
-    weight: 0.5
+    weight: 3.0
     retry_on_http_error: true
 
   - name: duckduckgo
-    disabled: false
+    disabled: true
     timeout: 15
-    weight: 0.5
+    weight: 2.5
     retry_on_http_error: true
+    # Disabled: persistent CAPTCHA/VQD failures — "VQD missed (page: 2)"
+    # adds 15s timeout latency per query with zero results returned.
+    # Bing + Brave carry general-web search.
 
   - name: brave
     disabled: false
-    timeout: 15
-    weight: 0.5
+    timeout: 25
+    weight: 2.0
     retry_on_http_error: true
+    # Re-enabled as DuckDuckGo replacement — diversifies general-web
+    # without the CAPTCHA issues. Weight 2.0 (below Bing 3.0).
+    # Timeout raised from 15→25s to reduce intermittent ENGINES_DOWN
+    # (23 failures in last session due to aggressive timeout).
 
   - name: wikipedia
     timeout: 15

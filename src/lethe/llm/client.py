@@ -20,6 +20,7 @@ import json
 import logging
 import random
 import re
+import time as _time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Final, Protocol, cast
 
@@ -326,6 +327,11 @@ class HttpLLMClient:
     Concurrency bounded internally via semaphore (from config.max_concurrent).
     """
 
+    _CB_TRIP_THRESHOLD: int = 3
+    """Consecutive timeout/connection failures before circuit opens."""
+    _CB_COOLDOWN_S: float = 60.0
+    """Seconds to wait before retrying after circuit breaker trips."""
+
     def __init__(self, config: LLMServerConfig) -> None:
         self._config = config
         self._backend = config.backend
@@ -334,6 +340,8 @@ class HttpLLMClient:
             timeout=config.timeout_s,
         )
         self._sem = asyncio.Semaphore(config.max_concurrent)
+        self._consecutive_failures: int = 0
+        self._circuit_open_until: float = 0.0
 
     def _build_payload(self, system: str, user: str) -> JsonDict:
         """Build /v1/chat/completions payload, adapted per backend."""
@@ -456,7 +464,14 @@ class HttpLLMClient:
         total_completion += llm_resp.completion_tokens
 
         parse_result = parser(llm_resp.response_text)
-        if parse_result.operations and not parse_result.diagnostics:
+        if parse_result.operations:
+            if parse_result.diagnostics:
+                log.info(
+                    "STRUCTURED_PARTIAL: %d ops usable, %d dropped (first=%s)",
+                    len(parse_result.operations),
+                    len(parse_result.diagnostics),
+                    parse_result.diagnostics[0].suggestion[:120],
+                )
             return StructuredResult(
                 llm_response=llm_resp,
                 parse_result=parse_result,
@@ -468,23 +483,14 @@ class HttpLLMClient:
         error_block = format_errors_for_retry(parse_result.diagnostics)
         if parse_result.diagnostics:
             log.warning(
-                "STRUCTURED_PARSE_FAIL: n_diags=%d n_ops=%d first=%s",
+                "STRUCTURED_PARSE_FAIL: n_diags=%d first=%s",
                 len(parse_result.diagnostics),
-                len(parse_result.operations),
                 parse_result.diagnostics[0].suggestion[:200],
             )
             log.debug(
                 "STRUCTURED_RAW_RESPONSE: len=%d preview=%s",
                 len(llm_resp.response_text),
                 repr(llm_resp.response_text[:500]),
-            )
-        if parse_result.operations and not parse_result.diagnostics:
-            return StructuredResult(
-                llm_response=llm_resp,
-                parse_result=parse_result,
-                total_prompt_tokens=total_prompt,
-                total_completion_tokens=total_completion,
-                attempts=1,
             )
 
         last_parse = parse_result
@@ -494,18 +500,18 @@ class HttpLLMClient:
             await asyncio.sleep(delay)
 
             log.debug(
-                "STRUCTURED_REPAIR: attempt=%d/%d delay=%.1fs",
+                "STRUCTURED_REPAIR_NO_THINK: attempt=%d/%d delay=%.1fs",
                 attempt,
                 max_repair_attempts,
                 delay,
             )
-            repair_user = error_block
+            repair_user = f"{user}\n\n---\n\n{error_block}"
+            _repair_t0 = _time.monotonic()
             try:
-                repair_resp = await self.complete(
+                repair_resp = await self.complete_no_think(
                     system,
                     repair_user,
-                    thinking_budget // 2,
-                    guided_json=guided_json_schema,
+                    timeout_s=self._config.timeout_s,
                 )
                 total_prompt += repair_resp.prompt_tokens
                 total_completion += repair_resp.completion_tokens
@@ -513,14 +519,16 @@ class HttpLLMClient:
                 log.warning("STRUCTURED_REPAIR: LLM call failed: %s", exc)
                 continue
 
+            _repair_dt = _time.monotonic() - _repair_t0
             repair_parsed = parser(repair_resp.response_text)
             last_parse = repair_parsed
             last_resp = repair_resp
-            if repair_parsed.operations and not repair_parsed.diagnostics:
+            if repair_parsed.operations:
                 log.info(
-                    "STRUCTURED_REPAIR: recovered %d ops on attempt %d",
+                    "STRUCTURED_REPAIR: recovered %d ops on attempt %d (no_think, %.1fs)",
                     len(repair_parsed.operations),
                     attempt,
+                    _repair_dt,
                 )
                 return StructuredResult(
                     llm_response=repair_resp,
@@ -532,19 +540,11 @@ class HttpLLMClient:
 
             error_block = format_errors_for_retry(repair_parsed.diagnostics)
 
-        if last_parse.operations:
-            log.warning(
-                "STRUCTURED_REPAIR: exhausted %d attempts — returning partial (%d ops, %d diags)",
-                max_repair_attempts,
-                len(last_parse.operations),
-                len(last_parse.diagnostics),
-            )
-        else:
-            log.error(
-                "STRUCTURED_REPAIR: exhausted %d attempts — last_errors=[%s]",
-                max_repair_attempts,
-                "; ".join(d.suggestion[:60] for d in last_parse.diagnostics[:3]),
-            )
+        log.error(
+            "STRUCTURED_REPAIR: exhausted %d attempts — last_errors=[%s]",
+            max_repair_attempts,
+            "; ".join(d.suggestion[:60] for d in last_parse.diagnostics[:3]),
+        )
         return StructuredResult(
             llm_response=last_resp,
             parse_result=last_parse,
@@ -556,19 +556,43 @@ class HttpLLMClient:
     async def _http_call(
         self, payload: JsonDict, *, timeout_override: float | None = None
     ) -> object:
-        """POST to LLM server (llama.cpp or vLLM) with retry. Returns parsed JSON response."""
+        """POST to LLM server (llama.cpp or vLLM) with retry and circuit breaker.
+
+        Circuit breaker: after ``_CB_TRIP_THRESHOLD`` consecutive timeout/network
+        failures, the circuit opens for ``_CB_COOLDOWN_S`` seconds. During this
+        window, calls **sleep until cooldown expires** then fall through to the
+        normal retry loop.  This prevents the iterate loop from burning through
+        8 dead-task attempts in 0.2 s when the LLM is temporarily down.
+        Any successful call resets the counter.
+        """
+        now = _time.monotonic()
+        if (
+            self._consecutive_failures >= self._CB_TRIP_THRESHOLD
+            and now < self._circuit_open_until
+        ):
+            remaining = self._circuit_open_until - now
+            log.info(
+                "LLM_CIRCUIT_COOLDOWN: %d consecutive failures — waiting %.0fs before retry",
+                self._consecutive_failures,
+                remaining,
+            )
+            await asyncio.sleep(remaining + 0.5)
+
         max_retries = self._config.max_http_retries
         base_delay = self._config.http_retry_base_s
         last_exc: Exception = LLMResponseError("no attempts made")
 
         for attempt in range(max_retries + 1):
             try:
+                post_kw: dict[str, object] = {"json": payload}
+                if timeout_override is not None:
+                    post_kw["timeout"] = timeout_override
                 response = await self._client.post(
                     "/v1/chat/completions",
-                    json=payload,
-                    timeout=timeout_override,
+                    **post_kw,  # type: ignore[arg-type]
                 )
                 response.raise_for_status()
+                self._consecutive_failures = 0
                 try:
                     return response.json()
                 except json.JSONDecodeError as exc:
@@ -586,21 +610,32 @@ class HttpLLMClient:
                         f"Context overflow (400): prompt exceeds n_ctx={self._config.n_ctx}. "
                         f"Server: {body[:200]}"
                     ) from exc
+                self._consecutive_failures += 1
                 last_exc = exc
             except (httpx.HTTPError, LLMResponseError) as exc:
+                self._consecutive_failures += 1
                 last_exc = exc
 
             if attempt < max_retries:
                 delay = base_delay * (2**attempt) + random.uniform(0, base_delay * 0.5)
                 log.warning(
-                    "LLM_RETRY: attempt=%d/%d err=%s(%s) delay=%.1fs",
+                    "LLM_RETRY: attempt=%d/%d err=%s(%s) delay=%.1fs consecutive_fails=%d",
                     attempt + 1,
                     max_retries + 1,
                     type(last_exc).__name__,
                     str(last_exc)[:150],
                     delay,
+                    self._consecutive_failures,
                 )
                 await asyncio.sleep(delay)
+
+        if self._consecutive_failures >= self._CB_TRIP_THRESHOLD:
+            self._circuit_open_until = _time.monotonic() + self._CB_COOLDOWN_S
+            log.error(
+                "LLM_CIRCUIT_OPEN: %d consecutive failures — circuit open for %.0fs",
+                self._consecutive_failures,
+                self._CB_COOLDOWN_S,
+            )
         raise last_exc
 
     async def close(self) -> None:

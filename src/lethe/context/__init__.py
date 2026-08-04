@@ -148,10 +148,6 @@ genuine intellectual tension. The bonus scales with:
   dialectic_var * GA * engagement
 where dialectic_var = var(directional_strength_j) across GA-weighted neighbors."""
 
-_DIALECTIC_POLARITY_THRESHOLD: float = 0.15
-"""Minimum |polarity| required to activate dialectic bonus.
-Below this, the NLI signal is too weak to represent genuine disagreement."""
-
 _DIALECTIC_VARIANCE_FLOOR: float = 0.02
 """Minimum variance in directional signals across neighbors to activate
 dialectic bonus. Below this, the neighborhood is directionally uniform
@@ -189,7 +185,7 @@ SimilarDegreeMap = dict[NodeId, int]
 """Per-node total SIMILAR_TO degree (including unenriched edges)."""
 
 
-def index_nli_edges(
+def _index_nli_edges(
     edges: tuple[Edge, ...],
 ) -> tuple[NliNeighborhoods, NliAdj, SimilarDegreeMap]:
     """Single-pass NLI edge index — returns (neighborhoods, adjacency, total_degree).
@@ -277,7 +273,7 @@ def compose_context(
     framing_tokens: total DIN overhead (static protocol framing + dynamic
     WARN block) subtracted from context budget.
     """
-    neighborhoods, nli_adj, similar_degree = index_nli_edges(edges)
+    neighborhoods, nli_adj, similar_degree = _index_nli_edges(edges)
     if edges:
         n_similar = sum(1 for e in edges if e.etype == EdgeType.SIMILAR_TO)
         n_enriched_similar = sum(

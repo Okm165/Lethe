@@ -142,13 +142,18 @@ class CoalescingEmbedClient:
         async with self._sem:
             texts = [it.text for it in items]
             vecs = await self._inner.embed_batch(texts)
-        if len(vecs) != len(items):
-            raise ValueError(
-                f"Embed batch length mismatch: expected {len(items)}, got {len(vecs)}"
-            )
         for i, item in enumerate(items):
-            if not item.future.done():
+            if i < len(vecs) and not item.future.done():
                 item.future.set_result(vecs[i])
+        if len(vecs) != len(items):
+            log.warning(
+                "EMBED_DOC_LEN_MISMATCH: expected=%d got=%d — fallback for remainder",
+                len(items),
+                len(vecs),
+            )
+            remainder = [it for it in items[len(vecs) :] if not it.future.done()]
+            if remainder:
+                await self._fallback_per_item(remainder)
 
     async def _embed_long_single(self, item: _PendingItem) -> None:
         """Embed a single long text under the semaphore (auto-chunks internally)."""
@@ -206,8 +211,17 @@ class CoalescingEmbedClient:
                     "EMBED_BATCH_SLOW: %.1fs n=%d rate=%.1f/s", dt, len(batch), len(batch) / dt
                 )
             for i, item in enumerate(batch):
-                if not item.future.done():
+                if i < len(vecs) and not item.future.done():
                     item.future.set_result(vecs[i])
+            if len(vecs) != len(batch):
+                log.warning(
+                    "EMBED_QUERY_LEN_MISMATCH: expected=%d got=%d — fallback for remainder",
+                    len(batch),
+                    len(vecs),
+                )
+                remainder = [item for item in batch[len(vecs) :] if not item.future.done()]
+                if remainder:
+                    await self._fallback_query_per_item(remainder, instruction)
         except (OSError, httpx.HTTPError, ValueError) as exc:
             log.warning(
                 "EMBED_QUERY_BATCH_FAIL: n=%d err=%s(%s) — retrying per-item",

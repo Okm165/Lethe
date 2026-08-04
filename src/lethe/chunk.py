@@ -32,9 +32,12 @@ window: worst-case tokenization ~1.5 chars/token → 333 tokens, safely
 under Qwen3-Embedding's 2048-token ctx.  Increasing this improves context
 per chunk but degrades retrieval granularity."""
 
-MIN_EVIDENCE_CHARS: Final[int] = 60
+MIN_EVIDENCE_CHARS: Final[int] = 100
 """Hard floor: evidence shorter than this is discarded (boilerplate, nav
-fragments, captions). Shared across evidence_ingest and apply_ops."""
+fragments, captions). Shared across evidence_ingest and apply_ops.
+Raised from 60: analysis of 4.5K evidence graph showed 518 sub-100 nodes
+consisting of truncated nav fragments, cookie banners, and social-media
+boilerplate — these dilute NLI classification and waste embedding GPU."""
 
 _SPLIT_RE = re.compile(r"(?:^|\n)(?=#{1,4}\s)|\n{2,}")
 """Split on markdown headers or double-newlines (paragraph boundaries)."""

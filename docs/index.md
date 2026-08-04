@@ -248,7 +248,7 @@ back to specific web pages.
 ```mermaid
 flowchart TB
     subgraph entry ["Entry"]
-        API["OpenAI-Compatible API<br/><code>POST /v1/chat/completions</code>"]
+        API["Open Responses API<br/><code>POST /v1/responses</code>"]
     end
 
     subgraph agent ["Agent Loop"]
@@ -389,13 +389,14 @@ cp .env.example .env          # configure Neo4j credentials, model paths
 docker compose up -d          # starts all 9 services (~24 GB VRAM)
 ```
 
-Once services are healthy, send a query via any OpenAI-compatible client:
+Once services are healthy, send a query via any HTTP client:
 
 ```bash
-curl http://localhost:8000/v1/chat/completions \
+curl -N -X POST http://localhost:8000/v1/responses \
   -H "Content-Type: application/json" \
-  -d '{"model": "lethe", "stream": true,
-       "messages": [{"role": "user", "content": "Your question here"}]}'
+  -d '{"model": "lethe", "stream": true, "background": true,
+       "input": [{"role": "user", "content": "Your question here"}],
+       "session_id": "my-session"}'
 ```
 
 The first user message becomes the goal; the system message (if present)

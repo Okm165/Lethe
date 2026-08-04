@@ -27,7 +27,7 @@ x-tor: &tor-base
     - egress-net
   restart: unless-stopped
   healthcheck:
-    test: ["CMD-SHELL", "curl -sf --socks5 127.0.0.1:9050 https://check.torproject.org/api/ip || exit 1"]
+    test: ["CMD-SHELL", "curl -sf --socks5-hostname 127.0.0.1:9050 https://check.torproject.org/api/ip || exit 1"]
     interval: 30s
     timeout: 15s
     retries: 5
@@ -37,6 +37,7 @@ x-tor: &tor-base
 x-cloak: &cloak-base
   image: cloakhq/cloakbrowser
   mem_limit: 4g
+  shm_size: 2gb
   sysctls:
     net.ipv6.conf.all.disable_ipv6: "1"
   networks:
@@ -58,7 +59,9 @@ services:
       - "7687:7687"
     environment:
       NEO4J_AUTH: ${NEO4J_AUTH}
-      NEO4J_PLUGINS: ${NEO4J_PLUGINS}
+      NEO4J_server_memory_pagecache_size: ${NEO4J_server_memory_pagecache_size}
+      NEO4J_server_memory_heap_initial__size: ${NEO4J_server_memory_heap_initial__size}
+      NEO4J_server_memory_heap_max__size: ${NEO4J_server_memory_heap_max__size}
     volumes:
       - neo4j_data:/data
     networks:
@@ -100,31 +103,43 @@ services:
   tor-3:
     <<: *tor-base
 
-  # ─── CloakBrowser Pool (3 instances, direct connection) ──────
-  # CloakBrowser provides its own fingerprint stealth.  Tor exit nodes
-  # are widely blocklisted and yield 0% fetch success, so we go direct.
-  # SearXNG still routes search queries through Tor for IP rotation.
+  # ─── CloakBrowser Pool (3 instances, each routed through its own Tor) ──
+  # CloakBrowser's 58 C++ stealth patches handle fingerprint evasion.
+  # Each instance routes through a dedicated Tor daemon for IP rotation.
+  # Combined: stealth fingerprint + rotating exit IPs per domain.
   cloak-1:
     <<: *cloak-base
+    depends_on:
+      tor-1:
+        condition: service_healthy
     command: >-
       cloakserve
       --disable-quic
+      --proxy-server=socks5://tor-1:9050
     ports:
       - "127.0.0.1:9222:9222"
 
   cloak-2:
     <<: *cloak-base
+    depends_on:
+      tor-2:
+        condition: service_healthy
     command: >-
       cloakserve
       --disable-quic
+      --proxy-server=socks5://tor-2:9050
     ports:
       - "127.0.0.1:9223:9222"
 
   cloak-3:
     <<: *cloak-base
+    depends_on:
+      tor-3:
+        condition: service_healthy
     command: >-
       cloakserve
       --disable-quic
+      --proxy-server=socks5://tor-3:9050
     ports:
       - "127.0.0.1:9224:9222"
 

@@ -32,6 +32,16 @@ _FETCH_URL_CONCURRENCY: Final[int] = 8
 _MAX_QUERIES: Final[int] = 20
 """Max queries per web_search call — prevents LLM from flooding research."""
 
+_WEB_SEARCH_CONCURRENCY: Final[int] = 4
+"""Max concurrent research sessions across all web_search calls.
+
+Without this cap, N queries from asyncio.gather all enter
+ResearchEngine._session_sem (default 8) simultaneously, and each session
+can spawn up to max_inflight fetch tasks — creating up to 64 concurrent
+browser tab requests against 24 total tab slots. Capping at 4 ensures
+the browser pool stays ~50-67% utilized without queueing storms."""
+_web_search_sem = asyncio.Semaphore(_WEB_SEARCH_CONCURRENCY)
+
 _MAX_URLS: Final[int] = 20
 """Max URLs per fetch_url call — prevents unbounded browser spawns."""
 
@@ -52,12 +62,17 @@ class ToolResult:
     ``query_emb``: blended query embedding for GA scoring at ingest.
     When non-empty, evidence is scored against this rather than the
     session goal, preserving query-local relevance for sub-question research.
+
+    ``evidence_embeddings``: pre-computed embeddings for evidence_items.
+    When provided (shape matches evidence_items count), skips re-embedding
+    at ingest time — eliminates redundant GPU work for research results.
     """
 
     outcome: ToolOutcome
     content: str
     evidence_items: tuple[str, ...] = ()
     query_emb: np.ndarray = field(default_factory=lambda: EMPTY_EMBEDDING)
+    evidence_embeddings: np.ndarray = field(default_factory=lambda: np.empty((0, 0)))
 
 
 class IdempotencyStore:
@@ -67,11 +82,16 @@ class IdempotencyStore:
     when multiple ``execute_tool`` coroutines run in parallel via gather.
     """
 
+    _MAX_ENTRIES: int = 2000
+    _EVICT_BATCH: int = 200
+
     def __init__(self, query_dedup_threshold: float = 0.92) -> None:
         self._store: dict[str, ToolResult] = {}
         self._query_embs: dict[str, list[tuple[np.ndarray, str]]] = {}
         self._query_dedup_threshold = query_dedup_threshold
         self._lock = asyncio.Lock()
+        self._insertion_order: list[str] = []
+        self._failed_urls: set[str] = set()
 
     async def get(self, key: str) -> ToolResult | None:
         """Return cached result for key, or None."""
@@ -81,7 +101,11 @@ class IdempotencyStore:
     async def put(self, key: str, result: ToolResult) -> None:
         """Store a result under the given idempotency key."""
         async with self._lock:
+            if key not in self._store:
+                self._insertion_order.append(key)
             self._store[key] = result
+            if len(self._store) > self._MAX_ENTRIES:
+                self._evict_oldest()
 
     async def find_similar_query(
         self, task_id: NodeId, query_emb: np.ndarray
@@ -107,6 +131,28 @@ class IdempotencyStore:
             if task_key not in self._query_embs:
                 self._query_embs[task_key] = []
             self._query_embs[task_key].append((query_emb, key))
+
+    def has_failed_url(self, url: str) -> bool:
+        """Check whether a URL was previously recorded as failed."""
+        return url in self._failed_urls
+
+    def record_failed_url(self, url: str) -> None:
+        """Mark a URL as failed so future retries are blocked."""
+        self._failed_urls.add(url)
+
+    def _evict_oldest(self) -> None:
+        """Remove oldest entries to bound memory growth."""
+        to_evict = self._insertion_order[: self._EVICT_BATCH]
+        self._insertion_order = self._insertion_order[self._EVICT_BATCH :]
+        evicted_keys = set(to_evict)
+        for old_key in to_evict:
+            self._store.pop(old_key, None)
+        for task_key in list(self._query_embs):
+            self._query_embs[task_key] = [
+                (emb, rk) for emb, rk in self._query_embs[task_key] if rk not in evicted_keys
+            ]
+            if not self._query_embs[task_key]:
+                del self._query_embs[task_key]
 
     @staticmethod
     def make_key(task_id: NodeId, tool_name: str, params: str) -> str:
@@ -149,9 +195,37 @@ async def execute_tool(
         )
 
     if tool_name == _FETCH_URL:
+        raw_urls = params_dict.get("urls") or params_dict.get("url")
+        if isinstance(raw_urls, str):
+            url_list = [raw_urls]
+        elif isinstance(raw_urls, list):
+            url_list = [str(u) for u in raw_urls if u]
+        else:
+            url_list = []
+        previously_failed = [u for u in url_list if idempotency.has_failed_url(u)]
+        if previously_failed:
+            log.info(
+                "FETCH_URL_RETRY_BLOCKED: %d URLs already failed: %s",
+                len(previously_failed),
+                [u[:60] for u in previously_failed[:3]],
+            )
+        novel_urls = [u for u in url_list if not idempotency.has_failed_url(u)]
+        if not novel_urls:
+            return ToolResult(
+                outcome=ToolOutcome.FAILURE,
+                content=(
+                    f"All {len(url_list)} URLs have already failed in this session. "
+                    "Do NOT retry — use web_search to find alternative sources."
+                ),
+            )
+        if novel_urls != url_list:
+            params_dict["urls"] = novel_urls
         result = await _run_url_fetch(research_engine, params_dict)
         if result.outcome is ToolOutcome.SUCCESS:
             await idempotency.put(key, result)
+        else:
+            for u in novel_urls:
+                idempotency.record_failed_url(u)
         return result
 
     if tool_name != _WEB_SEARCH:
@@ -191,27 +265,33 @@ async def execute_tool(
         topics = [q[:60] for q, _ in non_cached[:3]]
         _emit(f"Searching: {'; '.join(topics)}")
 
-    fresh_results = await asyncio.gather(
-        *(
-            _run_web_research(
+    async def _gated_research(q: str, q_emb: np.ndarray) -> ToolResult:
+        """Cap concurrent research entries before ResearchEngine._session_sem."""
+        async with _web_search_sem:
+            return await _run_web_research(
                 research_engine,
                 q,
                 q_emb,
                 session_pressure=session_pressure,
                 time_budget_s=time_budget_s,
             )
-            for q, q_emb in non_cached
-        ),
+
+    fresh_results = await asyncio.gather(
+        *(_gated_research(q, q_emb) for q, q_emb in non_cached),
         return_exceptions=True,
     )
 
     all_evidence: list[str] = []
     all_summaries: list[str] = []
+    all_emb_parts: list[np.ndarray] = []
     any_success = False
     for cr in cached_results:
         if cr.outcome is ToolOutcome.SUCCESS:
             any_success = True
             all_evidence.extend(cr.evidence_items)
+            embs = cr.evidence_embeddings
+            if embs.ndim == 2 and embs.shape[0] == len(cr.evidence_items):
+                all_emb_parts.append(embs)
             if cr.content:
                 all_summaries.append(cr.content)
 
@@ -228,6 +308,9 @@ async def execute_tool(
             await idempotency.record_query_emb(task_id, q_emb, q_key)
             any_success = True
             all_evidence.extend(raw.evidence_items)
+            embs = raw.evidence_embeddings
+            if embs.ndim == 2 and embs.shape[0] == len(raw.evidence_items):
+                all_emb_parts.append(embs)
             if raw.content:
                 all_summaries.append(raw.content)
 
@@ -252,14 +335,24 @@ async def execute_tool(
     content_parts = all_summaries
     if failed_queries:
         content_parts.append(f"({len(failed_queries)} queries failed and returned no results)")
+
+    n_total_emb = sum(e.shape[0] for e in all_emb_parts)
+    if all_emb_parts and n_total_emb == len(all_evidence):
+        combined_embs = np.vstack(all_emb_parts)
+    else:
+        combined_embs = np.empty((0, 0))
+
     result = ToolResult(
         outcome=ToolOutcome.SUCCESS,
         content="\n".join(content_parts),
         evidence_items=tuple(all_evidence),
         query_emb=blended_emb,
+        evidence_embeddings=combined_embs,
     )
     await idempotency.put(key, result)
-    _emit(f"Found {len(all_evidence)} results from {len(queries)} searches")
+    n_sources = len(all_evidence)
+    n_queries = len(non_cached) + len(cached_results)
+    _emit(f"Gathered {n_sources} sources from {n_queries} queries")
     log.info(
         "TOOL_RESULT: tool=%s queries=%d fresh=%d cached=%d evidence=%d",
         tool_name,
@@ -342,10 +435,16 @@ async def _run_web_research(
 
     evidence: list[str] = []
     summaries: list[str] = []
+    emb_parts: list[np.ndarray] = []
     sorted_pages = sorted(research_result.pages, key=lambda p: p.goal_alignment, reverse=True)
     for page in sorted_pages:
-        for chunk in page.chunks:
+        has_embs = page.chunk_embeddings.ndim == 2 and page.chunk_embeddings.shape[0] == len(
+            page.chunks
+        )
+        for i, chunk in enumerate(page.chunks):
             evidence.append(f"[{page.title}]({page.url}): {chunk}")
+            if has_embs:
+                emb_parts.append(page.chunk_embeddings[i])
         if page.chunks:
             summaries.append(f"- {page.title}")
 
@@ -355,11 +454,17 @@ async def _run_web_research(
             content="Pages were fetched but no extractable content was found",
         )
 
+    if len(emb_parts) == len(evidence):
+        evidence_embeddings = np.stack(emb_parts)
+    else:
+        evidence_embeddings = np.empty((0, 0))
+
     return ToolResult(
         outcome=ToolOutcome.SUCCESS,
         content="\n".join(summaries),
         evidence_items=tuple(evidence),
         query_emb=query_emb,
+        evidence_embeddings=evidence_embeddings,
     )
 
 
@@ -445,6 +550,9 @@ async def _run_url_fetch(
     embs = await asyncio.gather(*(engine.embed_query(t) for t in embed_texts))
     blended_emb = unit_vector(np.stack(embs).mean(axis=0))
 
+    chunk_embs = await engine.embed_batch(all_evidence)
+    evidence_embeddings = chunk_embs if chunk_embs.shape[0] > 0 else np.empty((0, 0))
+
     content_parts = list(summaries)
     if n_blocked:
         content_parts.append(f"({n_blocked} URLs were blocked by host filter)")
@@ -461,6 +569,7 @@ async def _run_url_fetch(
         content="\n".join(content_parts),
         evidence_items=tuple(all_evidence),
         query_emb=blended_emb,
+        evidence_embeddings=evidence_embeddings,
     )
 
 
@@ -471,8 +580,8 @@ TOOL_HINTS: Final[tuple[tuple[str, str, str], ...]] = (
         _WEB_SEARCH,
         "Live web search. Each string in queries launches an independent "
         "concurrent research session — metasearch discovery, page fetch, "
-        "and embedding into the knowledge graph. No practical limit on "
-        "query count. Standard search operators work: site:domain.com, "
+        "and embedding into the knowledge graph. Up to 20 queries per call. "
+        "Standard search operators work: site:domain.com, "
         'filetype:pdf, intitle:phrase, "exact match", -exclusion. '
         "Results appear as evidence on your next turn.",
         '{"queries": ["string", ...]}',

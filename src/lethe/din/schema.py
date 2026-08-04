@@ -42,8 +42,6 @@ def parse_json_object(text: str) -> JsonDict | None:
     return cast("JsonDict", raw)
 
 
-_ID_DESCRIPTION: Final = "Hex short ID (e.g. t-a3f1, e-7c0b)"
-_ID_PATTERN: Final = r"^[te]-[0-9a-f]{4}$"
 _TASK_ID_DESCRIPTION: Final = "Task hex short ID (e.g. t-a3f1)"
 _TASK_ID_PATTERN: Final = r"^t-[0-9a-f]{4}$"
 _EVIDENCE_ID_DESCRIPTION: Final = "Evidence hex short ID (e.g. e-7c0b)"

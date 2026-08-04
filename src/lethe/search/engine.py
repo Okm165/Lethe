@@ -20,7 +20,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, Final
 
@@ -45,7 +45,13 @@ from lethe.embed.static_ops import (
 )
 from lethe.graph.evidence_ingest import clean_for_embedding
 from lethe.graph.schema import EMPTY_EMBEDDING_2D, is_empty_embedding
-from lethe.search.adapters import FetchResult, is_fetchable_url, normalize_domain, normalize_url
+from lethe.search.adapters import (
+    FetchResult,
+    is_fetchable_url,
+    is_researchable_url,
+    normalize_domain,
+    normalize_url,
+)
 from lethe.search.provider import SearchHit, SearXNGProvider  # noqa: TCH001
 
 log = logging.getLogger(__name__)
@@ -122,6 +128,8 @@ class DiscoveredPage:
 
     goal_alignment and novelty drive the convergence step (and final
     GA-ranking); chunks/title/url feed evidence extraction downstream.
+    chunk_embeddings carries pre-computed embeddings to avoid re-embedding
+    at ingest time.
     """
 
     url: str
@@ -129,6 +137,7 @@ class DiscoveredPage:
     chunks: tuple[str, ...]
     goal_alignment: float
     novelty: float
+    chunk_embeddings: np.ndarray = field(default_factory=lambda: np.empty((0, 0)))
 
     def __post_init__(self) -> None:
         if not self.url:
@@ -210,27 +219,13 @@ def _build_suggestion_pool(
 def _generate_reformulations(query: str, add: _AddFn) -> None:
     """Generate structural query variants (language/topic agnostic).
 
-    Only structural transforms — no content-specific suffixes like
-    "overview" or "analysis" which are English-specific and assume
-    what the agent wants. The agent controls semantic intent via its
-    own query phrasing; reformulations just ensure search diversity.
-
-    Skips exact-match quoting when:
-    - Query contains search operators (site:, intitle:, filetype:)
-    - Query already contains quotation marks (would double-quote)
+    Kept minimal — the LLM controls semantic intent via query phrasing,
+    and discovery queries (from search suggestions) provide diversity.
+    Only adds a truncated variant for very long queries.
     """
     words = query.split()
-    has_operator = any(w.startswith(("site:", "intitle:", "filetype:", "inurl:")) for w in words)
-    has_quotes = '"' in query
-
-    if not has_operator and not has_quotes:
-        core = " ".join(w for w in words if len(w) > 2)
-        if not core:
-            core = query
-        add(f'"{core}"')
-
-    if len(words) > 4:
-        add(" ".join(words[:4]))
+    if len(words) > 6:
+        add(" ".join(words[:5]))
 
 
 def _rank_suggestions_by_ga(
@@ -259,6 +254,8 @@ def _score_page(
     page_emb: np.ndarray,
     goal_query_emb: np.ndarray,
     existing_embs: np.ndarray,
+    *,
+    chunk_embs: np.ndarray | None = None,
 ) -> DiscoveredPage:
     """Compute GA and novelty for a fetched page. Pure computation.
 
@@ -273,6 +270,7 @@ def _score_page(
         chunks=result.chunks[:_MAX_EMBED_CHUNKS],
         goal_alignment=ga,
         novelty=nov,
+        chunk_embeddings=chunk_embs if chunk_embs is not None else np.empty((0, 0)),
     )
 
 
@@ -494,7 +492,6 @@ class ResearchEngine:
         self._config = config
         self._crawler = crawler
         self._ga_floor = ga_floor
-        self._fetched_lock = asyncio.Lock()
         self._session_sem = asyncio.Semaphore(config.max_inflight)
 
     async def close(self) -> None:
@@ -514,6 +511,10 @@ class ResearchEngine:
     async def embed_query(self, text: str) -> np.ndarray:
         """Embed a query string for semantic comparison."""
         return await self._embed.embed_query(text)
+
+    async def embed_batch(self, texts: list[str]) -> np.ndarray:
+        """Embed a batch of texts. Returns (N, D) array."""
+        return await self._embed.embed_batch(texts)
 
     async def _discover_urls(
         self,
@@ -575,7 +576,7 @@ class ResearchEngine:
             return [
                 RankedURL(url=hit.url, ga=1.0 / (i + 1))
                 for i, hit in enumerate(all_hits)
-                if is_fetchable_url(hit.url)
+                if is_researchable_url(hit.url)
             ][: self._config.max_discovery_urls]
 
         raw_gas = batch_cosine_similarity(embs, goal_emb)
@@ -584,7 +585,7 @@ class ResearchEngine:
         max_ga = float(all_gas.max()) if len(all_gas) > 0 else 0.0
         discovery_floor = self._ga_floor * _DISCOVERY_GA_RATIO
         ga_floor = max(discovery_floor, max_ga * self._config.research_ga_relative)
-        fetchable = [(i, hit) for i, hit in enumerate(all_hits) if is_fetchable_url(hit.url)]
+        fetchable = [(i, hit) for i, hit in enumerate(all_hits) if is_researchable_url(hit.url)]
         ranked = sorted(
             (RankedURL(url=hit.url, ga=float(all_gas[i])) for i, hit in fetchable),
             key=lambda r: -r.ga,
@@ -603,7 +604,7 @@ class ResearchEngine:
         )
         return ranked
 
-    async def _should_attempt(
+    def _should_attempt(
         self,
         url: str,
         call_fetched: set[str],
@@ -618,24 +619,23 @@ class ResearchEngine:
         if not is_fetchable_url(url):
             return None
         norm = normalize_url(url)
-        async with self._fetched_lock:
-            if norm in call_fetched:
-                return None
-            call_fetched.add(norm)
+        if norm in call_fetched:
+            return None
+        call_fetched.add(norm)
         return norm
 
     async def _fetch_and_embed(
         self,
         url: str,
-        norm: str,
         domain_failures: dict[str, int],
-    ) -> tuple[FetchResult, np.ndarray] | _FetchSkip:
+    ) -> tuple[FetchResult, np.ndarray, np.ndarray] | _FetchSkip:
         """Render, extract, and embed a single URL. Pure I/O, no scoring.
 
         Tracks per-domain failure counts. Domains that fail repeatedly
         (Tor-hostile) are skipped to avoid wasting browser semaphore slots.
         Returns _FetchSkip.DOMAIN_SKIPPED on skip so callers can
         distinguish skips from genuine failures in waste_pressure.
+        Returns (result, page_embedding, chunk_embeddings) on success.
         """
         domain = normalize_domain(url)
         n_fails = domain_failures.get(domain, 0)
@@ -650,7 +650,11 @@ class ResearchEngine:
 
         result = await self._crawler.fetch_one(url)
         if not result.chunks:
-            domain_failures[domain] = domain_failures.get(domain, 0) + 1
+            if result.auth_blocked:
+                domain_failures[domain] = self._config.domain_fail_threshold
+                log.info("DOMAIN_AUTH_BLOCKED: domain=%s — immediate skip", domain)
+            else:
+                domain_failures[domain] = domain_failures.get(domain, 0) + 1
             return _FetchSkip.FAILED
         domain_failures.pop(domain, None)
         capped = [clean_for_embedding(c) for c in result.chunks[:_MAX_EMBED_CHUNKS]]
@@ -675,9 +679,9 @@ class ResearchEngine:
             return _FetchSkip.FAILED
         if is_empty_embedding(page_emb):
             return _FetchSkip.FAILED
-        return result, page_emb
+        return result, page_emb, chunk_embs
 
-    async def _next_eligible(
+    def _next_eligible(
         self,
         url_iter: Iterator[RankedURL],
         call_fetched: set[str],
@@ -687,7 +691,7 @@ class ResearchEngine:
         Returns (url, norm) or None when the iterator is exhausted.
         """
         for url_info in url_iter:
-            norm = await self._should_attempt(url_info.url, call_fetched)
+            norm = self._should_attempt(url_info.url, call_fetched)
             if norm is not None:
                 return (url_info.url, norm)
         return None
@@ -701,10 +705,10 @@ class ResearchEngine:
         *,
         time_budget_s: float = 0.0,
         t0: float = 0.0,
-    ) -> AsyncIterator[tuple[FetchResult, np.ndarray]]:
+    ) -> AsyncIterator[tuple[FetchResult, np.ndarray, np.ndarray]]:
         """Sliding window of fetch+embed coroutines over GA-ranked URLs.
 
-        Yields (FetchResult, page_embedding) in completion order.
+        Yields (FetchResult, page_embedding, chunk_embeddings) in completion order.
         Mutates ``stats`` in place so the caller's convergence step sees
         live fetch counts. Pre-filters blocked/duplicate URLs so only
         genuine fetch attempts count toward failure statistics. Domain
@@ -712,17 +716,17 @@ class ResearchEngine:
         avoid inflating waste_pressure.
         """
         max_inflight = self._config.max_inflight
-        pending: set[asyncio.Task[tuple[FetchResult, np.ndarray] | _FetchSkip]] = set()
+        pending: set[asyncio.Task[tuple[FetchResult, np.ndarray, np.ndarray] | _FetchSkip]] = set()
         _task_norms: dict[int, str] = {}
         url_iter = iter(ranked)
 
         try:
             while len(pending) < max_inflight:
-                pair = await self._next_eligible(url_iter, call_fetched)
+                pair = self._next_eligible(url_iter, call_fetched)
                 if pair is None:
                     break
                 url, norm = pair
-                t = asyncio.create_task(self._fetch_and_embed(url, norm, domain_failures))
+                t = asyncio.create_task(self._fetch_and_embed(url, domain_failures))
                 _task_norms[id(t)] = norm
                 pending.add(t)
 
@@ -773,11 +777,11 @@ class ResearchEngine:
                         continue
 
                 while len(pending) < max_inflight:
-                    pair = await self._next_eligible(url_iter, call_fetched)
+                    pair = self._next_eligible(url_iter, call_fetched)
                     if pair is None:
                         break
                     url, norm = pair
-                    t = asyncio.create_task(self._fetch_and_embed(url, norm, domain_failures))
+                    t = asyncio.create_task(self._fetch_and_embed(url, domain_failures))
                     _task_norms[id(t)] = norm
                     pending.add(t)
         finally:
@@ -891,7 +895,7 @@ class ResearchEngine:
         stats = _SessionStats()
         call_fetched: set[str] = set()
         exit_reason = "urls_exhausted"
-        async for fetch_result, page_emb in self._stream_pages(
+        async for fetch_result, page_emb, chunk_embs in self._stream_pages(
             ranked,
             stats,
             call_fetched,
@@ -910,6 +914,7 @@ class ResearchEngine:
                 page_emb,
                 goal_query_emb,
                 emb_matrix,
+                chunk_embs=chunk_embs,
             )
             all_pages.append(page)
             page_embs.append(page_emb)

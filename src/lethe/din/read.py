@@ -663,10 +663,8 @@ def _edge_strength_tag(p: EdgeProps, relation: EdgeRelation) -> str:
         signal = p.equivalence * p.confidence
     elif relation == EdgeRelation.CONTESTED:
         signal = min(p.support, contra_excess) * p.confidence
-    elif relation == EdgeRelation.TANGENTIAL:
-        signal = p.independence * p.confidence
     else:
-        signal = 0.0
+        signal = p.independence * p.confidence
     if signal >= _STRENGTH_HIGH:
         return " [strong]"
     if signal >= _STRENGTH_LOW:

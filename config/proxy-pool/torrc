@@ -6,7 +6,7 @@ ConfluxClientUX latency
 
 LearnCircuitBuildTimeout 1
 CircuitBuildTimeout 45
-CircuitStreamTimeout 20
+CircuitStreamTimeout 30
 MaxClientCircuitsPending 256
 MaxCircuitDirtiness 300
 FetchDirInfoEarly 1
